@@ -254,13 +254,30 @@ let pngValidationGeneration = 0
 const cachedClipboardImages = new Map()
 let cachedClipboardBytes = 0
 let clipboardImageRevision = 0
+let preparedClipboardImage = null
 
 function clearCachedClipboardImages() {
   cachedClipboardImages.clear()
   cachedClipboardBytes = 0
+  preparedClipboardImage = null
 }
 
-async function pngFrom(data, streamLargeRgb = false) {
+function rememberClipboardImage(revision, item, bytes) {
+  cachedClipboardImages.set(revision, { item, bytes })
+  cachedClipboardBytes += bytes
+  while (cachedClipboardImages.size > maxClipboardPngs || cachedClipboardBytes > pngReuseBudget) {
+    const oldest = cachedClipboardImages.keys().next().value
+    cachedClipboardBytes -= cachedClipboardImages.get(oldest).bytes
+    cachedClipboardImages.delete(oldest)
+  }
+  if (
+    preparedClipboardImage &&
+    preparedClipboardImage.png.length + cachedClipboardBytes > pngReuseBudget
+  )
+    preparedClipboardImage = null
+}
+
+async function pngFrom(data, { streamLargeRgb = false, remember = true } = {}) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
   const png = Buffer.from(data)
@@ -269,7 +286,7 @@ async function pngFrom(data, streamLargeRgb = false) {
     const generation = pngValidationGeneration
     const streamed = streamLargeRgb && (await validateCanvasPng(png))
     if (!streamed && nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
-    if (generation === pngValidationGeneration)
+    if (remember && generation === pngValidationGeneration)
       validatedPng = png.length <= pngReuseBudget ? png : null
   }
   return png
@@ -474,20 +491,50 @@ app.whenReady().then(async () => {
   main.on('enter-full-screen', () => fullScreenChanged(true))
   main.on('leave-full-screen', () => fullScreenChanged(false))
   handle('crop-screen', cropScreen)
+  let validatingPreparation = false
+  const fitsPreparationBudget = (bytes) => bytes + cachedClipboardBytes <= pngReuseBudget
+  handle('prepare-copy-image', async (data) => {
+    if (
+      validatingPreparation ||
+      !(data instanceof ArrayBuffer) ||
+      !fitsPreparationBudget(data.byteLength)
+    )
+      return 0
+    validatingPreparation = true
+    const generation = pngValidationGeneration
+    try {
+      const png = await pngFrom(data, { streamLargeRgb: true, remember: false })
+      if (
+        generation !== pngValidationGeneration ||
+        main.isDestroyed() ||
+        !fitsPreparationBudget(png.length)
+      )
+        return 0
+      const revision = ++clipboardImageRevision
+      preparedClipboardImage = { revision, png }
+      return revision
+    } finally {
+      validatingPreparation = false
+    }
+  })
   handle('copy-image', async (data) => {
+    let prepared
     if (typeof data === 'number') {
       const cached = cachedClipboardImages.get(data)
-      if (!cached) return 0
-      await clipboard.write([cached.item])
-      if (cachedClipboardImages.get(data) === cached) {
-        cachedClipboardImages.delete(data)
-        cachedClipboardImages.set(data, cached)
+      if (cached) {
+        await clipboard.write([cached.item])
+        if (cachedClipboardImages.get(data) === cached) {
+          cachedClipboardImages.delete(data)
+          cachedClipboardImages.set(data, cached)
+        }
+        return data
       }
-      return data
+      if (preparedClipboardImage?.revision !== data) return 0
+      prepared = preparedClipboardImage
     }
 
     const generation = pngValidationGeneration
-    const png = await pngFrom(data, true)
+    const png = prepared?.png ?? (await pngFrom(data, { streamLargeRgb: true }))
     if (generation !== pngValidationGeneration || main.isDestroyed())
       throw Error('The canvas changed before copying.')
     const item = new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })
@@ -497,14 +544,12 @@ app.whenReady().then(async () => {
       clearCachedClipboardImages()
       return 0
     }
-    const revision = ++clipboardImageRevision
-    cachedClipboardImages.set(revision, { item, bytes: png.length })
-    cachedClipboardBytes += png.length
-    while (cachedClipboardImages.size > maxClipboardPngs || cachedClipboardBytes > pngReuseBudget) {
-      const oldest = cachedClipboardImages.keys().next().value
-      cachedClipboardBytes -= cachedClipboardImages.get(oldest).bytes
-      cachedClipboardImages.delete(oldest)
+    const revision = prepared?.revision ?? ++clipboardImageRevision
+    if (prepared) {
+      if (preparedClipboardImage === prepared) preparedClipboardImage = null
+      validatedPng = png
     }
+    if (!cachedClipboardImages.has(revision)) rememberClipboardImage(revision, item, png.length)
     return revision
   })
   handle('clipboard-image', async () => {

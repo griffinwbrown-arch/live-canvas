@@ -590,6 +590,26 @@ try {
       .evaluate((el) => getComputedStyle(el).transitionDuration),
     '0s',
   )
+  const clipboardBeforePreparation = await app.evaluate(() =>
+    Buffer.from(globalThis.copiedCanvas).toString('base64'),
+  )
+  await assert.rejects(
+    page.evaluate(() => window.desktop.prepareCopy(new ArrayBuffer(32))),
+    /Invalid PNG image/,
+  )
+  const preparedToken = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    const png = await new Promise((resolve) => canvas.toBlob(resolve))
+    return window.desktop.prepareCopy(await png.arrayBuffer())
+  })
+  assert.ok(preparedToken > 0)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  assert.equal(await page.evaluate((token) => window.desktop.copy(token), preparedToken), 0)
+  assert.equal(
+    await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64')),
+    clipboardBeforePreparation,
+    'Preparation and an expired token must leave the clipboard alone',
+  )
   assert.deepEqual(errors, [])
   console.log(
     JSON.stringify({
@@ -616,6 +636,7 @@ try {
       widths: [1440, 800, 390],
       rendererErrors: errors,
       reusedStaticExport: true,
+      preparedTokenInvalidatedOnReload: true,
     }),
   )
 } catch (error) {

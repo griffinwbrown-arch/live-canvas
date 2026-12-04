@@ -126,7 +126,7 @@ function App() {
   const stillPng = useRef<StillPng | null>(null)
   const recentPngs = useRef<RecentPng[]>([])
   const pendingPng = useRef<PendingPng | null>(null)
-  const copiedPngs = useRef(new WeakMap<Blob, number>())
+  const clipboardRevisions = useRef(new WeakMap<Blob, number | Promise<number>>())
   useEffect(() => {
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
     let worker: Worker
@@ -519,10 +519,10 @@ function App() {
       const blob = await renderPng(rect)
       if (action === 'copy') {
         if (desktop) {
-          const revision = copiedPngs.current.get(blob)
+          const revision = await clipboardRevisions.current.get(blob)
           if (!revision || !(await desktop.copy(revision))) {
             const written = await desktop.copy(await blob.arrayBuffer())
-            if (written) copiedPngs.current.set(blob, written)
+            if (written) clipboardRevisions.current.set(blob, written)
           }
         } else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         setStatus('Copied picture + ink. Paste into your chat with Ctrl + V.')
@@ -567,6 +567,21 @@ function App() {
     if (mode === 'live' || picture instanceof HTMLVideoElement) return false
     const current = pngSnapshot(ed, picture, view, rect)
     return current.shapes === snapshot.shapes && samePngView(current, snapshot)
+  }
+  function prepareClipboardPng(blob: Blob, isCurrent: () => boolean) {
+    const prepareCopy = window.desktop?.prepareCopy
+    const revisions = clipboardRevisions.current
+    if (!prepareCopy || blob.size > stillPngBudget || revisions.has(blob)) return
+    const request = blob
+      .arrayBuffer()
+      .then((data) => (isCurrent() ? prepareCopy(data) : 0))
+      .catch(() => 0)
+    revisions.set(blob, request)
+    void request.then((revision) => {
+      if (revisions.get(blob) !== request) return
+      if (revision) revisions.set(blob, revision)
+      else revisions.delete(blob)
+    })
   }
   async function renderStaticPng(
     ed: Editor,
@@ -694,7 +709,13 @@ function App() {
             const clearPending = () => {
               if (pendingPng.current === pending) pendingPng.current = null
             }
-            void result.then(clearPending, clearPending)
+            void result.then((blob) => {
+              const isCurrent = () =>
+                !ed.inputs.getIsPointing() && isPngSnapshotCurrent(ed, snapshot)
+              if (pendingPng.current === pending && !pending.claimed && isCurrent())
+                prepareClipboardPng(blob, isCurrent)
+              clearPending()
+            }, clearPending)
           })
         }, preparePngDelay)
       },

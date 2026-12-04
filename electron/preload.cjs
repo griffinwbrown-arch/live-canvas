@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   cropScreen: () => ipcRenderer.invoke('crop-screen'),
   captureReady: () => ipcRenderer.invoke('capture-ready'),
+  prepareCopy: (data) => ipcRenderer.invoke('prepare-copy-image', data),
   copy: (data) => ipcRenderer.invoke('copy-image', data),
   beginSave: () => ipcRenderer.invoke('begin-save'),
   save: (token, data) => ipcRenderer.invoke('save-image', token, data),

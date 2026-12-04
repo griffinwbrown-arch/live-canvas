@@ -13,6 +13,7 @@ const distinctPressure = process.env.LIVE_CANVAS_DISTINCT_PRESSURE === '1'
 const prepare = process.env.LIVE_CANVAS_PREPARE_INK_EDITS === '1'
 const mainSource = readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
 const clipboardHistorySize = Number(/const maxClipboardPngs = (\d+)/.exec(mainSource)?.[1] ?? 1)
+const canPrepareClipboard = mainSource.includes("handle('prepare-copy-image'")
 assert.ok(Number.isInteger(shapeCount) && shapeCount >= 100 && shapeCount <= 2400)
 assert.ok(Number.isInteger(pointCount) && pointCount >= 25 && pointCount <= 600)
 process.chdir(root)
@@ -120,13 +121,21 @@ const server = await createServer({
           )
           .replaceAll('await desktop.copy(', 'await window.benchmarkCopy(desktop.copy, ')
           .replace(
+            'desktop.copy, await blob.arrayBuffer()',
+            'desktop.copy, await window.benchmarkCopyBuffer(blob)',
+          )
+          .replace(
+            'isCurrent() ? prepareCopy(data)',
+            'isCurrent() ? window.benchmarkPrepareCopy(prepareCopy, data)',
+          )
+          .replace(
             'async function encodePng(output: HTMLCanvasElement) {',
             'async function encodePng(output: HTMLCanvasElement) { window.inkEditEncodes = (window.inkEditEncodes || 0) + 1;',
           )
           .replace(
             'editor.current = ed',
             `editor.current = ed; Object.assign(window, {
-              benchmarkPrepareInk: ${prepare}, inkPreparations: [],
+              benchmarkPrepareInk: ${prepare}, inkPreparations: [], inkClipboardPreparations: [],
               inkEditFixture: { editor: ed, b64Vecs, createShapeId, exportPng: () => exportImage('copy') }
             })`,
           )}`
@@ -216,9 +225,23 @@ try {
         )
       const render = editor[svgMethod].bind(editor)
       const renders = (window.inkEditRenders = [])
-      window.benchmarkCopy = (send, data) => {
+      window.benchmarkCopyBuffer = async (blob) => {
+        const start = performance.now()
+        const bytes = await blob.arrayBuffer()
+        window.inkEditPhases?.push(['copyBuffer', performance.now() - start])
+        return bytes
+      }
+      window.benchmarkCopy = async (send, data) => {
         window.inkEditCopyBytes.push(typeof data === 'number' ? 0 : data.byteLength)
-        return send(data)
+        const start = performance.now()
+        const result = await send(data)
+        window.inkEditPhases?.push(['copyToMain', performance.now() - start])
+        return result
+      }
+      window.benchmarkPrepareCopy = async (send, data) => {
+        const revision = await send(data)
+        window.inkClipboardPreparations.push({ revision, ready: performance.now() })
+        return revision
       }
       editor[svgMethod] = async (ids, options) => {
         const start = performance.now()
@@ -409,6 +432,17 @@ try {
         return start
       }, index)
     }
+    async function waitForPreparedClipboard(addedAt) {
+      const prepared = await page.waitForFunction(
+        (addedAt) => {
+          const last = window.inkClipboardPreparations.at(-1)
+          return last?.revision > 0 && last.ready > addedAt && last
+        },
+        addedAt,
+        { timeout: 2000 },
+      )
+      return prepared.jsonValue()
+    }
     for (let i = 0; i < 5; i++) {
       const writes = await app.evaluate(() => globalThis.inkEditWrites)
       const addedAt = await addVisibleInk(20 + i)
@@ -419,6 +453,7 @@ try {
         { timeout: 2000 },
       )
       const readyAt = await ready.jsonValue()
+      const clipboard = canPrepareClipboard ? await waitForPreparedClipboard(addedAt) : null
       assert.equal(
         await app.evaluate(() => globalThis.inkEditWrites),
         writes,
@@ -427,8 +462,36 @@ try {
       const result = await copy()
       assert.equal(result.encodes, 0, 'Copy should reuse the prepared encoding')
       assert.deepEqual(result.renders, [], 'Copy should skip SVG rendering after preparation')
-      prepared.push({ ...result, editToReadyMs: +(readyAt - addedAt).toFixed(1) })
+      if (clipboard) assert.deepEqual(result.copyBytes, [0], 'Copy should send only the token')
+      prepared.push({
+        ...result,
+        editToReadyMs: +(readyAt - addedAt).toFixed(1),
+        ...(clipboard ? { editToClipboardReadyMs: +(clipboard.ready - addedAt).toFixed(1) } : {}),
+      })
+      if (clipboard && i === 0) {
+        const repeat = await copy()
+        assert.deepEqual(repeat.copyBytes, [0], 'Copied tokens should enter the normal history')
+      }
       await compareWithFullRender('prepared edit')
+    }
+    if (canPrepareClipboard) {
+      const addedAt = await addVisibleInk(26)
+      await waitForPreparedClipboard(addedAt)
+      const writes = await app.evaluate(() => globalThis.inkEditWrites)
+      const replacement = await page.evaluate(async () => {
+        const canvas = document.createElement('canvas')
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve))
+        const token = await window.desktop.prepareCopy(await blob.arrayBuffer())
+        return token
+      })
+      assert.ok(replacement > 0, 'A second preparation should replace the unused token')
+      assert.equal(await app.evaluate(() => globalThis.inkEditWrites), writes)
+      const fallback = await copy()
+      assert.equal(fallback.encodes, 0)
+      assert.equal(fallback.copyBytes.length, 2)
+      assert.equal(fallback.copyBytes[0], 0)
+      assert.ok(fallback.copyBytes[1] > 0, 'An expired prepared token should send the original PNG')
+      await compareWithFullRender('copy after prepared token replacement')
     }
     async function pausePreparation() {
       await page.evaluate(() => {
