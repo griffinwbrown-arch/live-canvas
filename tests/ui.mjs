@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
 import fs from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import path from 'node:path'
 const server = await createServer({ server: { port: 18435 } })
 await server.listen()
 const app = await electron.launch({
@@ -44,20 +45,16 @@ const assertPixel = (actual, expected) =>
     `Expected ${expected.join(', ')} at the sample point, got ${actual.join(', ')}`,
   )
 const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
+const snipPath = path.resolve('test-results/snip.png')
 try {
   await fs.mkdir('test-results', { recursive: true })
-  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+  await app.evaluate(({ BrowserWindow, clipboard, dialog, ipcMain }, filePath) => {
     BrowserWindow.getAllWindows()[0].showInactive()
-    ipcMain.removeHandler('copy-image')
-    ipcMain.handle('copy-image', (_, data) => {
-      globalThis.copiedCanvas = data
-      return true
-    })
-    ipcMain.removeHandler('save-image')
-    ipcMain.handle('save-image', (_, data) => {
-      globalThis.savedCanvas = data
-      return 'snip.png'
-    })
+    clipboard.write = async ([item]) => {
+      const image = await item.getType('image/png')
+      globalThis.copiedCanvas = await image.arrayBuffer()
+    }
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     ipcMain.removeHandler('sources')
     ipcMain.handle('sources', () => [
       {
@@ -84,7 +81,7 @@ try {
           globalThis.releasePointer = resolve
         })
     })
-  })
+  }, snipPath)
   await page.waitForSelector('.tl-canvas')
   const viewport = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
   assert.deepEqual(
@@ -104,7 +101,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 2)
   await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
-  const before = await app.evaluate(() => globalThis.copiedCanvas)
+  const before = await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64'))
   await bar.getByRole('button', { name: 'Clear', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 0)
   await bar.getByRole('button', { name: 'Undo', exact: true }).click()
@@ -116,7 +113,7 @@ try {
   )
   await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
-  const after = await app.evaluate(() => globalThis.copiedCanvas)
+  const after = await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64'))
   assert.equal(after, before, 'One undo must restore the exact cleared artwork')
   await bar.getByRole('button', { name: 'Hide toolbar' }).click()
   await page.getByRole('button', { name: 'Show toolbar' }).waitFor()
@@ -201,7 +198,7 @@ try {
   await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
   const exported = await app.evaluate(({ nativeImage }) => {
-    const image = nativeImage.createFromDataURL(globalThis.copiedCanvas)
+    const image = nativeImage.createFromBuffer(Buffer.from(globalThis.copiedCanvas))
     const pixel = (image.getSize().width * 450 + 160) * 4
     return [...image.getBitmap().subarray(pixel, pixel + 3)].reverse()
   })
@@ -228,8 +225,8 @@ try {
   await page.mouse.move(620, 440)
   await page.mouse.up()
   await page.getByRole('status').filter({ hasText: 'Saved snip.png' }).waitFor()
-  const snip = await app.evaluate(({ nativeImage }) => {
-    const image = nativeImage.createFromDataURL(globalThis.savedCanvas)
+  const snip = await app.evaluate(({ nativeImage }, filePath) => {
+    const image = nativeImage.createFromPath(filePath)
     const bitmap = image.getBitmap()
     let inkPixels = 0
     for (let i = 0; i < bitmap.length; i += 4) {
@@ -237,7 +234,7 @@ try {
       if (blue > red + 70 && blue > green + 45) inkPixels++
     }
     return { ...image.getSize(), background: [...bitmap.subarray(0, 3)].reverse(), inkPixels }
-  })
+  }, snipPath)
   assert.equal(snip.width, Math.round((200 * 900) / viewport.h))
   assert.equal(snip.height, Math.round((55 * 900) / viewport.h))
   assertPixel(snip.background, [228, 235, 243])

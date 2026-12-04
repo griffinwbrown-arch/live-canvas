@@ -11,7 +11,15 @@ try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(20000)
   await page.waitForSelector('.tl-canvas')
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive())
+  await app.evaluate(({ BrowserWindow, desktopCapturer }) => {
+    BrowserWindow.getAllWindows()[0].showInactive()
+    const original = desktopCapturer.getSources.bind(desktopCapturer)
+    globalThis.captureLookups = []
+    desktopCapturer.getSources = (options) => {
+      globalThis.captureLookups.push(options)
+      return original(options)
+    }
+  })
   await page.evaluate(() =>
     window.desktop.onCapture((data) => {
       window.lastCapture = data
@@ -47,6 +55,8 @@ try {
   const capture = await page.evaluate(() => window.lastCapture)
   assert.ok(Math.abs(capture.crop.w - 0.4) < 0.01 && Math.abs(capture.crop.h - 0.4) < 0.01)
   await page.locator('.mode-button.live').waitFor()
+  const lookups = await app.evaluate(() => globalThis.captureLookups)
+  assert.equal(lookups.filter(({ thumbnailSize }) => thumbnailSize.width === 0).length, 1)
   console.log(
     JSON.stringify({
       passed: true,
@@ -54,6 +64,7 @@ try {
       overlayCapture: true,
       receivedCrop: capture.crop,
       liveStreamStarted: true,
+      desktopSourceLookups: lookups.length,
     }),
   )
 } catch (error) {

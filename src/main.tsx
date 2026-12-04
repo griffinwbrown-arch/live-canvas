@@ -328,19 +328,19 @@ function App() {
     setBusy(true)
     try {
       const output = await composite(rect)
-      const data = output.toDataURL('image/png')
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        output.toBlob((result) => {
+          if (result) resolve(result)
+          else reject(new Error('Could not encode the image.'))
+        }, 'image/png'),
+      )
       if (action === 'copy') {
-        if (window.desktop) await window.desktop.copy(data)
-        else {
-          const blob = await new Promise<Blob>((resolve) =>
-            output.toBlob((b) => resolve(b!), 'image/png'),
-          )
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-        }
+        if (window.desktop) await window.desktop.copy(await blob.arrayBuffer())
+        else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         setStatus('Copied picture + ink. Paste into your chat with Ctrl + V.')
       } else {
         if (window.desktop) {
-          const saved = await window.desktop.save(data)
+          const saved = await window.desktop.save(await blob.arrayBuffer())
           setStatus(
             saved
               ? `Saved ${saved.split(/[\\/]/).pop()}`
@@ -348,9 +348,11 @@ function App() {
           )
         } else {
           const a = document.createElement('a')
-          a.href = data
+          const url = URL.createObjectURL(blob)
+          a.href = url
           a.download = 'Live Canvas.png'
           a.click()
+          setTimeout(() => URL.revokeObjectURL(url), 1000)
           setStatus('Image saved.')
         }
       }

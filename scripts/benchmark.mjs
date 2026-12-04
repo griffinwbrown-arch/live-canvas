@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp } from 'node:fs/promises'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
 
 const root = path.resolve(process.argv[2] || '.')
 process.chdir(root)
+const outputDirectory = path.join(root, 'test-results')
+await mkdir(outputDirectory, { recursive: true })
+const pngDirectory = await mkdtemp(path.join(outputDirectory, 'performance-'))
 const port = 18437
 const server = await createServer({ root, server: { port } })
 await server.listen()
@@ -27,19 +31,18 @@ try {
   const page = await app.firstWindow()
   await page.waitForSelector('.tl-canvas')
   const startup = performance.now() - start
-  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+  await app.evaluate(({ BrowserWindow, dialog, ipcMain }, outputPath) => {
     BrowserWindow.getAllWindows()[0].showInactive()
     ipcMain.removeHandler('sources')
     ipcMain.handle('sources', () => [{ id: 'screen:benchmark', name: 'Benchmark', thumbnail: '' }])
     ipcMain.removeHandler('select-source')
     ipcMain.handle('select-source', () => {})
     let saveCount = 0
-    ipcMain.removeHandler('save-image')
-    ipcMain.handle('save-image', (_, data) => {
-      globalThis.lastBenchmarkPng = data
-      return `benchmark-${++saveCount}.png`
-    })
-  })
+    dialog.showSaveDialog = async () => {
+      globalThis.lastBenchmarkPngPath = `${outputPath}/benchmark-${++saveCount}.png`
+      return { canceled: false, filePath: globalThis.lastBenchmarkPngPath }
+    }
+  }, pngDirectory)
   await page.evaluate(() => {
     const stats = { framesCopied: 0, measurements: [], start: 0, video: null }
     window.benchmark = stats
@@ -154,7 +157,7 @@ try {
       await page.waitForFunction((count) => window.benchmark.measurements.length === count, next)
       samples.push(await page.evaluate(() => window.benchmark.measurements.at(-1)))
       const size = await app.evaluate(({ nativeImage }) =>
-        nativeImage.createFromDataURL(globalThis.lastBenchmarkPng).getSize(),
+        nativeImage.createFromPath(globalThis.lastBenchmarkPngPath).getSize(),
       )
       assert.ok(size.width > 0 && size.height > 0)
     }

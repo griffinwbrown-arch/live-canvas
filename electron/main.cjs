@@ -56,8 +56,11 @@ const prefsPath = () => path.join(app.getPath('userData'), 'preferences.json')
 function savePrefs() {
   fs.writeFileSync(prefsPath(), JSON.stringify(prefs))
 }
-async function sources(thumbnailSize = { width: 320, height: 180 }) {
-  return desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize })
+async function sources() {
+  return desktopCapturer.getSources({
+    types: ['screen', 'window'],
+    thumbnailSize: { width: 320, height: 180 },
+  })
 }
 function moveTo(id) {
   const display = screen.getAllDisplays().find((d) => d.id === Number(id))
@@ -79,12 +82,9 @@ function moveTo(id) {
 }
 async function cropScreen(usePointer = false) {
   if (overlay) return
-  const selected = selectedId
-    ? (await sources({ width: 0, height: 0 })).find((s) => s.id === selectedId)
-    : null
   const display = usePointer
     ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    : screen.getAllDisplays().find((d) => String(d.id) === selected?.display_id) ||
+    : screen.getAllDisplays().find((d) => String(d.id) === selectedSource?.display_id) ||
       screen.getPrimaryDisplay()
   const list = await desktopCapturer.getSources({
     types: ['screen'],
@@ -122,16 +122,14 @@ async function cropScreen(usePointer = false) {
   })
   await overlay.loadFile(path.join(__dirname, 'crop.html'))
 }
-function imageFrom(data) {
-  if (
-    typeof data !== 'string' ||
-    !data.startsWith('data:image/png;base64,') ||
-    data.length > 100_000_000
-  )
+const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+function pngFrom(data) {
+  if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
-  const image = nativeImage.createFromDataURL(data)
-  if (image.isEmpty()) throw Error('The image is empty.')
-  return image
+  const png = Buffer.from(data)
+  if (!png.subarray(0, pngSignature.length).equals(pngSignature)) throw Error('Invalid PNG image.')
+  if (nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
+  return png
 }
 app.whenReady().then(async () => {
   protocol.handle('live-canvas', (request) => {
@@ -192,7 +190,11 @@ app.whenReady().then(async () => {
       })),
   )
   handle('select-source', async (id) => {
-    const source = (await sources({ width: 0, height: 0 })).find((s) => s.id === id)
+    const type = typeof id === 'string' && id.split(':', 1)[0]
+    if (type !== 'screen' && type !== 'window') throw Error('Source is no longer available.')
+    const source = (
+      await desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
+    ).find((s) => s.id === id)
     if (!source) throw Error('Source is no longer available.')
     controlGeneration++
     controlledSource = null
@@ -276,14 +278,9 @@ app.whenReady().then(async () => {
       text,
     ])
   })
-  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-    try {
-      if (request.frame !== main.webContents.mainFrame || !selectedId) return callback({})
-      const source = (await sources({ width: 0, height: 0 })).find((s) => s.id === selectedId)
-      callback(source ? { video: source } : {})
-    } catch {
-      callback({})
-    }
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const source = request.frame === main.webContents.mainFrame ? selectedSource : null
+    callback(source ? { video: source } : {})
   })
   handle('displays', () =>
     screen.getAllDisplays().map((d) => ({
@@ -310,7 +307,7 @@ app.whenReady().then(async () => {
   handle('copy-image', async (data) => {
     await clipboard.write([
       new ClipboardItem({
-        'image/png': new Blob([imageFrom(data).toPNG()], { type: 'image/png' }),
+        'image/png': new Blob([pngFrom(data)], { type: 'image/png' }),
       }),
     ])
     return true
@@ -325,7 +322,7 @@ app.whenReady().then(async () => {
     return null
   })
   handle('save-image', async (data) => {
-    const image = imageFrom(data)
+    const png = pngFrom(data)
     const result = await dialog.showSaveDialog(main, {
       defaultPath: path.join(
         app.getPath('pictures'),
@@ -334,7 +331,7 @@ app.whenReady().then(async () => {
       filters: [{ name: 'PNG image', extensions: ['png'] }],
     })
     if (result.canceled || !result.filePath) return null
-    await fs.promises.writeFile(result.filePath, image.toPNG())
+    await fs.promises.writeFile(result.filePath, png)
     return result.filePath
   })
   ipcMain.handle('crop-ready', (e) => (e.sender === overlay?.webContents ? cropData?.image : null))
