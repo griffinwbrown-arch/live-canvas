@@ -1,4 +1,6 @@
-self.onmessage = async ({ data: bitmap }: MessageEvent<ImageBitmap>) => {
+self.onmessage = async ({
+  data: { id, bitmap },
+}: MessageEvent<{ id: number; bitmap: ImageBitmap }>) => {
   try {
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
     const output = canvas.getContext('bitmaprenderer', { alpha: false })
@@ -11,9 +13,9 @@ self.onmessage = async ({ data: bitmap }: MessageEvent<ImageBitmap>) => {
       bitmap.close()
     }
     const blob = await canvas.convertToBlob({ type: 'image/png' })
-    self.postMessage(blob)
+    self.postMessage({ id, blob })
   } catch {
     bitmap.close()
-    self.postMessage(null)
+    self.postMessage({ id, blob: null })
   }
 }

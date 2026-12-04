@@ -1,6 +1,14 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Box, Editor, Tldraw, type TLPageId, type TLShape, type TLTheme } from 'tldraw'
+import {
+  Box,
+  Editor,
+  Tldraw,
+  type TLEventInfo,
+  type TLPageId,
+  type TLShape,
+  type TLTheme,
+} from 'tldraw'
 import { getAssetUrlsByMetaUrl } from '@tldraw/assets/urls'
 import { FULL, canvasView, navigateView, cropFromView, pixelRect } from './geometry.mjs'
 import 'tldraw/tldraw.css'
@@ -31,15 +39,46 @@ type PngView = {
   theme: TLTheme
   dark: boolean
   bounds: string
-  blob: Blob
 }
-type StillPng = PngView & {
-  shapes: TLShape[]
+type PngSnapshot = PngView & { shapes: TLShape[] }
+type StillPng = PngSnapshot & {
+  blob: Blob
   overlay: HTMLImageElement | null
 }
-type RecentPng = PngView & { ink: FreehandShape[] }
+type RecentPng = PngView & { blob: Blob; ink: FreehandShape[] }
+type PendingPng = {
+  snapshot: PngSnapshot
+  claimed: boolean
+  result: Promise<Blob>
+}
 const stillPngBudget = 8_000_000
 const maxRecentPngs = 4
+const preparePngDelay = 180
+function samePngView(a: PngView, b: PngView) {
+  return (
+    a.pageId === b.pageId &&
+    a.picture === b.picture &&
+    a.theme === b.theme &&
+    a.dark === b.dark &&
+    a.bounds === b.bounds
+  )
+}
+
+function pngSnapshot(
+  editor: Editor,
+  picture: HTMLCanvasElement | HTMLImageElement | null,
+  { page, source }: ReturnType<typeof canvasView>,
+  rect?: CaptureRect,
+): PngSnapshot {
+  return {
+    pageId: editor.getCurrentPageId(),
+    shapes: editor.getCurrentPageShapes(),
+    picture,
+    theme: editor.getCurrentTheme(),
+    dark: editor.user.getIsDarkMode(),
+    bounds: JSON.stringify([page, source, rect ?? FULL]),
+  }
+}
 // The helper already resolves absolute URLs, including Electron's live-canvas scheme.
 const assetUrls = getAssetUrlsByMetaUrl((url) => url)
 const loadImage = (src: string) =>
@@ -86,6 +125,7 @@ function App() {
   const pngWorker = useRef<Worker | null>(null)
   const stillPng = useRef<StillPng | null>(null)
   const recentPngs = useRef<RecentPng[]>([])
+  const pendingPng = useRef<PendingPng | null>(null)
   const copiedPngs = useRef(new WeakMap<Blob, number>())
   useEffect(() => {
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
@@ -509,23 +549,38 @@ function App() {
       return encodePng(await composite(frame, rect))
 
     const ed = editor.current!
-    const pageId = ed.getCurrentPageId()
-    const shapes = ed.getCurrentPageShapes()
-    const theme = ed.getCurrentTheme()
-    const dark = ed.user.getIsDarkMode()
-    const { page, source } = view
-    const bounds = JSON.stringify([page, source, rect ?? FULL])
+    const snapshot = pngSnapshot(ed, picture, view, rect)
+    const pending = pendingPng.current
+    if (
+      pending &&
+      pending.snapshot.shapes === snapshot.shapes &&
+      samePngView(pending.snapshot, snapshot)
+    ) {
+      pending.claimed = true
+      return pending.result
+    }
+    pendingPng.current = null
+    return renderStaticPng(ed, frame, snapshot, rect)
+  }
+  function isPngSnapshotCurrent(ed: Editor, snapshot: PngSnapshot, rect?: CaptureRect) {
+    const { mode, picture, view } = state.current
+    if (mode === 'live' || picture instanceof HTMLVideoElement) return false
+    const current = pngSnapshot(ed, picture, view, rect)
+    return current.shapes === snapshot.shapes && samePngView(current, snapshot)
+  }
+  async function renderStaticPng(
+    ed: Editor,
+    frame: typeof state.current,
+    snapshot: PngSnapshot,
+    rect?: CaptureRect,
+    checkPending?: (fullRender?: boolean) => void,
+  ) {
+    const { shapes } = snapshot
     const cached = stillPng.current
-    const sameView = (entry: PngView) =>
-      entry.pageId === pageId &&
-      entry.picture === picture &&
-      entry.theme === theme &&
-      entry.dark === dark &&
-      entry.bounds === bounds
-    const sameFrame = cached && sameView(cached)
+    const sameFrame = cached && samePngView(cached, snapshot)
     if (sameFrame && cached.shapes === shapes) return cached.blob
 
-    const inkBounds = inkBoundsForView(view, rect)
+    const inkBounds = inkBoundsForView(frame.view, rect)
     const inkShapes = getExportInkShapes(ed, inkBounds)
     const { visibleInk } = inkShapes
     const recent = recentPngs.current
@@ -534,7 +589,7 @@ function App() {
     if (visibleInk) {
       const index = recent.findIndex(
         (entry) =>
-          sameView(entry) &&
+          samePngView(entry, snapshot) &&
           entry.ink.length === visibleInk.length &&
           visibleInk.every((shape, i) => entry.ink[i] === shape),
       )
@@ -545,8 +600,8 @@ function App() {
       }
     }
 
-    stillPng.current = null
-    const overlay = await renderExportInk(ed, inkBounds, inkShapes)
+    const overlay = await renderExportInk(ed, inkBounds, inkShapes, checkPending)
+    checkPending?.()
     // Reuse the encoded image when changes outside the export leave its ink layer intact.
     const blob =
       sameFrame && cached.overlay === overlay
@@ -555,20 +610,17 @@ function App() {
     // Freehand ink uses no fonts, external assets, or bindings that can change independently.
     if (
       blob.size <= stillPngBudget &&
-      state.current.picture === picture &&
-      ed.getCurrentPageId() === pageId &&
-      ed.getCurrentPageShapes() === shapes &&
-      ed.getCurrentTheme() === theme &&
-      ed.user.getIsDarkMode() === dark &&
+      isPngSnapshotCurrent(ed, snapshot, rect) &&
       shapes.every((shape) => shape.type === 'draw' || shape.type === 'highlight')
     ) {
-      const viewPng = { pageId, picture, theme, dark, bounds, blob }
-      stillPng.current = { ...viewPng, shapes, overlay }
+      const { shapes: _, ...view } = snapshot
+      const viewPng = { ...view, blob }
+      stillPng.current = { ...snapshot, blob, overlay }
       if (visibleInk) {
         let bytes = blob.size
         recentPngs.current = [
           { ...viewPng, ink: visibleInk },
-          ...recent
+          ...recentPngs.current
             .filter((entry) => entry.blob !== blob)
             .slice(0, maxRecentPngs - 1)
             .filter((entry) => (bytes += entry.blob.size) <= stillPngBudget),
@@ -577,14 +629,91 @@ function App() {
     }
     return blob
   }
+  useEffect(() => {
+    const ed = editor.current
+    if (!ready || !ed) return
+    let timer = 0
+    let idle = 0
+    const cancelPreparation = () => {
+      if (timer) window.clearTimeout(timer)
+      if (idle) window.cancelIdleCallback(idle)
+      timer = idle = 0
+      pendingPng.current = null
+    }
+    const onEditorEvent = (info: TLEventInfo) => {
+      if (info.name === 'pointer_down' || info.name === 'pinch_start') cancelPreparation()
+    }
+    const onDocumentChange = ed.store.listen(
+      ({ changes }) => {
+        if (state.current.mode === 'live' || ed.inputs.getIsPointing()) return
+        if (
+          !Object.values(changes.added).some((record) => record.typeName === 'shape') &&
+          !Object.values(changes.removed).some((record) => record.typeName === 'shape') &&
+          !Object.values(changes.updated).some(([, record]) => record.typeName === 'shape')
+        )
+          return
+        cancelPreparation()
+        timer = window.setTimeout(() => {
+          timer = 0
+          idle = window.requestIdleCallback(() => {
+            idle = 0
+            const frame = state.current
+            const { mode, picture, view } = frame
+            if (
+              exporting.current ||
+              ed.inputs.getIsPointing() ||
+              document.visibilityState !== 'visible' ||
+              mode === 'live' ||
+              picture instanceof HTMLVideoElement ||
+              view.page.w * view.page.h > 8_500_000
+            )
+              return
+            const snapshot = pngSnapshot(ed, picture, view)
+            if (
+              snapshot.shapes.length < 96 ||
+              !snapshot.shapes.every(
+                (shape) =>
+                  (shape.type === 'draw' || shape.type === 'highlight') && shape.props.isComplete,
+              )
+            )
+              return
+            const checkPending = (fullRender = false) => {
+              if (
+                !pending.claimed &&
+                (fullRender ||
+                  pendingPng.current !== pending ||
+                  !isPngSnapshotCurrent(ed, snapshot))
+              )
+                throw new DOMException('PNG preparation was canceled.', 'AbortError')
+            }
+            const result = Promise.resolve().then(() =>
+              renderStaticPng(ed, frame, snapshot, undefined, checkPending),
+            )
+            const pending = { snapshot, claimed: false, result }
+            pendingPng.current = pending
+            const clearPending = () => {
+              if (pendingPng.current === pending) pendingPng.current = null
+            }
+            void result.then(clearPending, clearPending)
+          })
+        }, preparePngDelay)
+      },
+      { scope: 'document', source: 'user' },
+    )
+    ed.on('before-event', onEditorEvent)
+    return () => {
+      cancelPreparation()
+      onDocumentChange()
+      ed.off('before-event', onEditorEvent)
+    }
+  }, [ready])
   async function encodePng(output: HTMLCanvasElement) {
     const worker = pngWorker.current
     if (worker) {
       try {
         return await encodeInWorker(output, worker)
       } catch {
-        if (pngWorker.current === worker) pngWorker.current = null
-        worker.terminate()
+        // A failed request can fall back without terminating other encodes.
       }
     }
     return new Promise<Blob>((resolve, reject) =>

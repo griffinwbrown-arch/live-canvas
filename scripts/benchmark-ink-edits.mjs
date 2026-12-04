@@ -10,6 +10,7 @@ const shapeCount = Number(process.argv[3] || 780)
 const pointCount = Number(process.argv[4] || 84)
 const profile = process.env.LIVE_CANVAS_PROFILE_INK_EDITS === '1'
 const distinctPressure = process.env.LIVE_CANVAS_DISTINCT_PRESSURE === '1'
+const prepare = process.env.LIVE_CANVAS_PREPARE_INK_EDITS === '1'
 const mainSource = readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
 const clipboardHistorySize = Number(/const maxClipboardPngs = (\d+)/.exec(mainSource)?.[1] ?? 1)
 assert.ok(Number.isInteger(shapeCount) && shapeCount >= 100 && shapeCount <= 2400)
@@ -73,6 +74,8 @@ const server = await createServer({
             )
         }
         if (!file.endsWith('/src/main.tsx')) return
+        const preparation = 'const pending = { snapshot, claimed: false, result }'
+        if (prepare) assert.ok(code.includes(preparation), 'Missing background PNG preparation')
         canReuseOffscreenPng = code.includes('cached.overlay === overlay')
         canReuseClipboardImage = code.includes('await desktop.copy(revision)')
         canRecallPng = code.includes('const recent = recentPngs.current')
@@ -89,6 +92,25 @@ const server = await createServer({
           ...(overlay ? { overlay } : {}),
         })
           .replace(
+            'if (!ready || !ed) return',
+            'if (!ready || !ed || !window.benchmarkPrepareInk) return',
+          )
+          .replace(
+            'pending.claimed = true',
+            'pending.claimed = true; window.sharedPreparation = true',
+          )
+          .replace(
+            preparation,
+            `${preparation}
+            const started = performance.now()
+            const run = { started }
+            window.inkPreparations.push(run)
+            result.then(
+              () => { run.ready = performance.now() },
+              () => { run.canceled = true },
+            )`,
+          )
+          .replace(
             'const cached = stillPng.current',
             'const cached = window.benchmarkFullInk ? undefined : stillPng.current',
           )
@@ -103,7 +125,10 @@ const server = await createServer({
           )
           .replace(
             'editor.current = ed',
-            "editor.current = ed; Object.assign(window, { inkEditFixture: { editor: ed, b64Vecs, createShapeId, exportPng: () => exportImage('copy') } })",
+            `editor.current = ed; Object.assign(window, {
+              benchmarkPrepareInk: ${prepare}, inkPreparations: [],
+              inkEditFixture: { editor: ed, b64Vecs, createShapeId, exportPng: () => exportImage('copy') }
+            })`,
           )}`
       },
     },
@@ -125,9 +150,11 @@ try {
       .showInactive()
     clipboard.writeImage = (image) => {
       globalThis.inkEditImage = image
+      globalThis.inkEditWrites = (globalThis.inkEditWrites || 0) + 1
     }
     clipboard.write = async ([item]) => {
       globalThis.inkEditImage = Buffer.from(await (await item.getType('image/png')).arrayBuffer())
+      globalThis.inkEditWrites = (globalThis.inkEditWrites || 0) + 1
     }
   })
   const setup = await page.evaluate(
@@ -224,6 +251,7 @@ try {
         const start = performance.now()
         const offset = renders.length
         await window.inkEditFixture.exportPng()
+        window.benchmarkFullInk = false
         return {
           elapsedMs: performance.now() - start,
           renders: renders.slice(offset),
@@ -372,6 +400,74 @@ try {
       'A stale copy revision must fall back to the original PNG bytes',
     )
   }
+  const prepared = []
+  if (prepare) {
+    async function addVisibleInk(index) {
+      return page.evaluate((index) => {
+        const start = performance.now()
+        window.inkEditFixture.editor.createShape(window.makeEditedStroke(index))
+        return start
+      }, index)
+    }
+    for (let i = 0; i < 5; i++) {
+      const writes = await app.evaluate(() => globalThis.inkEditWrites)
+      const addedAt = await addVisibleInk(20 + i)
+      const ready = await page.waitForFunction(
+        (addedAt) =>
+          window.inkPreparations.at(-1)?.ready > addedAt && window.inkPreparations.at(-1).ready,
+        addedAt,
+        { timeout: 2000 },
+      )
+      const readyAt = await ready.jsonValue()
+      assert.equal(
+        await app.evaluate(() => globalThis.inkEditWrites),
+        writes,
+        'Background preparation should not touch the clipboard',
+      )
+      const result = await copy()
+      assert.equal(result.encodes, 0, 'Copy should reuse the prepared encoding')
+      assert.deepEqual(result.renders, [], 'Copy should skip SVG rendering after preparation')
+      prepared.push({ ...result, editToReadyMs: +(readyAt - addedAt).toFixed(1) })
+      await compareWithFullRender('prepared edit')
+    }
+    async function pausePreparation() {
+      await page.evaluate(() => {
+        const { editor } = window.inkEditFixture
+        window.releasePreparedInk = null
+        const render = editor.getSvgString.bind(editor)
+        editor.getSvgString = async (...args) => {
+          editor.getSvgString = render
+          const svg = await render(...args)
+          await new Promise((resolve) => {
+            window.releasePreparedInk = resolve
+          })
+          return svg
+        }
+      })
+    }
+    await pausePreparation()
+    await addVisibleInk(30)
+    await page.waitForFunction(() => window.releasePreparedInk, null, { timeout: 2000 })
+    const sharedCopy = copy()
+    await page.waitForFunction(() => window.sharedPreparation, null, { timeout: 2000 })
+    await page.evaluate(() => window.releasePreparedInk())
+    assert.equal((await sharedCopy).encodes, 1)
+    await compareWithFullRender('copy while preparing the same edit')
+
+    // The next edit lands after SVG preparation starts and before its result is available.
+    await pausePreparation()
+    await addVisibleInk(31)
+    await page.waitForFunction(() => window.releasePreparedInk, null, { timeout: 2000 })
+    const superseded = await page.evaluate(() => window.inkPreparations.length - 1)
+    await addVisibleInk(32)
+    await page.evaluate(() => window.releasePreparedInk())
+    await copy()
+    await compareWithFullRender('edit during preparation')
+    assert.ok(
+      await page.evaluate((index) => window.inkPreparations[index].canceled, superseded),
+      'Preparing a superseded edit should stop before encoding',
+    )
+  }
   for (const edit of [
     'append',
     'recolor',
@@ -425,8 +521,10 @@ try {
   }
   const median = (runs) => {
     const durations = runs.map((run) => run.elapsedMs).sort((a, b) => a - b)
-    const mid = durations.length / 2
-    return +((durations[mid - 1] + durations[mid]) / 2).toFixed(1)
+    const mid = Math.floor(durations.length / 2)
+    return +(
+      durations.length % 2 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2
+    ).toFixed(1)
   }
   console.log(
     JSON.stringify({
@@ -441,6 +539,7 @@ try {
       edits,
       offscreenMedianMs: median(offscreen),
       offscreen,
+      ...(prepare ? { prepared, preparedCopyMedianMs: median(prepared) } : {}),
       identicalReferencePixels: true,
     }),
   )

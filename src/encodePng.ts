@@ -1,5 +1,8 @@
+let nextRequestId = 0
+
 export async function encodeInWorker(canvas: HTMLCanvasElement, worker: Worker) {
   const bitmap = await createImageBitmap(canvas)
+  const id = ++nextRequestId
   return new Promise<Blob>((resolve, reject) => {
     const timeout = window.setTimeout(fail, 5000)
     function cleanup() {
@@ -8,10 +11,11 @@ export async function encodeInWorker(canvas: HTMLCanvasElement, worker: Worker) 
       worker.removeEventListener('error', fail)
       worker.removeEventListener('messageerror', fail)
     }
-    function receive({ data }: MessageEvent<Blob | null>) {
-      if (!data) return fail()
+    function receive({ data }: MessageEvent<{ id: number; blob: Blob | null }>) {
+      if (data.id !== id) return
+      if (!data.blob) return fail()
       cleanup()
-      resolve(data)
+      resolve(data.blob)
     }
     function fail() {
       cleanup()
@@ -22,7 +26,7 @@ export async function encodeInWorker(canvas: HTMLCanvasElement, worker: Worker) 
     worker.addEventListener('error', fail)
     worker.addEventListener('messageerror', fail)
     try {
-      worker.postMessage(bitmap, [bitmap])
+      worker.postMessage({ id, bitmap }, [bitmap])
     } catch {
       fail()
     }

@@ -107,7 +107,7 @@ try {
     window.pngWorkerJobs = 0
     const send = Worker.prototype.postMessage
     Worker.prototype.postMessage = function (value, ...args) {
-      if (value instanceof ImageBitmap) window.pngWorkerJobs++
+      if (value?.bitmap instanceof ImageBitmap) window.pngWorkerJobs++
       return send.call(this, value, ...args)
     }
   })

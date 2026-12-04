@@ -154,6 +154,7 @@ export async function renderExportInk(
   editor: Editor,
   bounds: Box,
   selection?: ReturnType<typeof getExportInkShapes>,
+  checkPending?: (fullRender?: boolean) => void,
 ) {
   const page = editor.getCurrentPageId()
   const shapeHistory = editor.store.query.filterHistory('shape')
@@ -178,7 +179,6 @@ export async function renderExportInk(
     )
   if (reusable && cached.shapes === shapes) return cached.image
 
-  previousInk.delete(editor)
   const { ids, visibleInk } = selection ?? getExportInkShapes(editor, bounds)
   if (!ids.length) return null
   const lastVisibleInk = reusable ? cached.visibleInk : null
@@ -209,10 +209,14 @@ export async function renderExportInk(
     reusable && cached.freehandSvg && freehand
       ? await updateFreehandSvg(cached.freehandSvg, freehand, render)
       : null
+  // Speculative work can reuse cached fragments, but only an export request can start a full render.
+  if (!update) checkPending?.(true)
   const text = update ? '' : await render(ids)
   const blob = update?.blob ?? new Blob([text], { type: 'image/svg+xml' })
+  checkPending?.()
   // Plain strokes are self-contained. Keep data URLs for SVGs that may embed foreignObject text.
   const image = await loadSvg(blob, !!visibleInk && blob.size >= 256_000)
+  checkPending?.()
   // A single cached freehand board can have thousands of long pressure paths.
   const svgLimit = freehand ? 6_000_000 : 1_000_000
   const fitsRasterBudget = image.naturalWidth * image.naturalHeight <= 8_500_000

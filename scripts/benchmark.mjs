@@ -147,16 +147,15 @@ try {
       }
       const postMessage = Worker.prototype.postMessage
       Worker.prototype.postMessage = function (value, ...args) {
-        if (value instanceof ImageBitmap) {
+        if (value instanceof ImageBitmap || value?.bitmap instanceof ImageBitmap) {
           const start = performance.now()
           stats.composeMs = start - stats.start
-          this.addEventListener(
-            'message',
-            () => {
-              stats.encodeMs = performance.now() - start
-            },
-            { once: true },
-          )
+          const onEncoded = ({ data }) => {
+            if (data?.id !== value.id) return
+            this.removeEventListener('message', onEncoded)
+            stats.encodeMs = performance.now() - start
+          }
+          this.addEventListener('message', onEncoded)
         }
         return postMessage.call(this, value, ...args)
       }
