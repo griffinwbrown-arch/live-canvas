@@ -40,7 +40,7 @@ Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K ca
 
 Run `node scripts/benchmark-startup.mjs` to measure development startup from starting Vite to the editor accepting input. It verifies a pen stroke after the canvas mounts and reports the number and decoded size of the JavaScript requests made before that point. Each of three trials starts with an isolated, empty Vite dependency cache and repeats with that cache populated. The optional path to a baseline checkout works here too.
 
-Run `node scripts/benchmark-early-capture.mjs` on Windows to measure a region selected as soon as the native picker opens during startup. Each launch uses an empty Vite dependency cache. The script reports time to the first video frame from both editor navigation and region confirmation, and accepts the optional checkout path.
+Run `node scripts/benchmark-early-capture.mjs` on Windows to measure a region selected as soon as the native picker opens during startup. Each launch uses an empty Vite dependency cache. The script reports when the media request starts, when the stream arrives, when the first frame appears, and when the drawing tools are ready. It accepts an optional checkout path.
 
 Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, and native PNG validation without the five-second mirroring samples.
 

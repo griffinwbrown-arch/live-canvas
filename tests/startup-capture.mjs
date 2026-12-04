@@ -40,22 +40,27 @@ try {
   })
 
   // Test through the native menu so the suite does not claim the user's global shortcut.
-  await app.evaluate(({ Menu }) => {
-    const menu = Menu.getApplicationMenu()
-    const canvas = menu.items.find((item) => item.label === 'Canvas').submenu
-    canvas.items.find((item) => item.label === 'Capture screen region').click()
-  })
+  const openPicker = () =>
+    app.evaluate(({ Menu }) => {
+      const menu = Menu.getApplicationMenu()
+      const canvas = menu.items.find((item) => item.label === 'Canvas').submenu
+      canvas.items.find((item) => item.label === 'Capture screen region').click()
+    })
+  await openPicker()
   const isPicker = (win) => win.url().endsWith('/crop.html')
   const crop =
     app.windows().find(isPicker) ??
     (await app.waitForEvent('window', { predicate: isPicker, timeout: 4000 }))
   await crop.getByText('Drag to send a live crop').waitFor()
-  await crop.waitForFunction(() => document.visibilityState === 'visible')
-  const size = await crop.evaluate(() => ({ width: innerWidth, height: innerHeight }))
-  await crop.mouse.move(size.width * 0.2, size.height * 0.2)
-  await crop.mouse.down()
-  await crop.mouse.move(size.width * 0.5, size.height * 0.5)
-  await crop.mouse.up()
+  async function dragCrop(start, end) {
+    await crop.waitForFunction(() => document.visibilityState === 'visible')
+    const size = await crop.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await crop.mouse.move(size.width * start, size.height * start)
+    await crop.mouse.down()
+    await crop.mouse.move(size.width * end, size.height * end)
+    await crop.mouse.up()
+  }
+  await dragCrop(0.2, 0.5)
   const pickerHidden = await app.evaluate(async ({ BrowserWindow }) => {
     const picker = BrowserWindow.getAllWindows().find(
       (win) => win.getTitle() === 'Select capture area',
@@ -74,12 +79,57 @@ try {
     })
   })
   assert.ok(pickerHidden, 'Committing a selection during startup hides the native picker')
-  assert.equal(await page.evaluate(() => window.displayRequests), 0)
+  const preview = page.locator('.startup-picture video')
+  await preview.waitFor({ state: 'visible' })
+  await preview.evaluate(async (video) => {
+    window.startupVideo = video
+    window.firstCropTransform = getComputedStyle(video).transform
+    await new Promise((resolve) => video.requestVideoFrameCallback(resolve))
+  })
+  assert.equal(await page.locator('.tl-canvas').count(), 0)
+  assert.equal(await page.evaluate(() => window.displayRequests), 1)
+  await openPicker()
+  await dragCrop(0.3, 0.7)
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.startup-picture video')
+    return video && getComputedStyle(video).transform !== window.firstCropTransform
+  })
+  await preview.evaluate((video) => {
+    window.startupMatrix = new DOMMatrixReadOnly(getComputedStyle(video).transform)
+  })
+  assert.equal(await preview.evaluate((video) => video === window.startupVideo), true)
+  assert.equal(await page.evaluate(() => window.displayRequests), 1)
 
   editorGate.resolve()
   await page.locator('.mode-button.live').waitFor({ timeout: 20000 })
   assert.equal(await page.evaluate(() => window.displayRequests), 1)
-  console.log(JSON.stringify({ pickerDuringStartup: true, regionStartedWhenEditorReady: true }))
+  const attached = page.locator('.picture video')
+  await attached.waitFor({ state: 'visible' })
+  const handoff = await attached.evaluate((video) => {
+    const next = new DOMMatrixReadOnly(getComputedStyle(video).transform)
+    const before = window.startupMatrix
+    // Windows display scaling can round the layout box by a fraction of a CSS pixel.
+    const x = Math.max(
+      Math.abs(next.e - before.e),
+      Math.abs(next.a * video.videoWidth + next.e - (before.a * video.videoWidth + before.e)),
+    )
+    const y = Math.max(
+      Math.abs(next.f - before.f),
+      Math.abs(next.d * video.videoHeight + next.f - (before.d * video.videoHeight + before.f)),
+    )
+    return { sameVideo: video === window.startupVideo, cropDifferencePx: Math.max(x, y) }
+  })
+  assert.ok(handoff.sameVideo)
+  assert.ok(handoff.cropDifferencePx < 0.25, JSON.stringify(handoff))
+  assert.equal(await preview.count(), 0)
+  console.log(
+    JSON.stringify({
+      pickerDuringStartup: true,
+      videoBeforeTools: true,
+      reusedStartupStream: true,
+      sameCrop: true,
+    }),
+  )
 } finally {
   editorGate.resolve()
   await app?.close()

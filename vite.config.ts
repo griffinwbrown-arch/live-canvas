@@ -13,6 +13,19 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       {
+        name: 'preload-development-editor',
+        apply: 'serve',
+        transformIndexHtml() {
+          return [
+            {
+              tag: 'link',
+              attrs: { rel: 'modulepreload', href: '/src/main.tsx' },
+              injectTo: 'head',
+            },
+          ]
+        },
+      },
+      {
         name: 'local-runtime-config',
         generateBundle() {
           this.emitFile({
@@ -25,6 +38,8 @@ export default defineConfig(({ mode }) => {
     ],
     base: './',
     optimizeDeps: {
+      // Scan the lazily loaded editor before its first request.
+      entries: ['src/startup.ts', 'src/main.tsx'],
       // Keep import.meta.url relative to the installed assets package in development.
       exclude: ['@tldraw/assets'],
       // Shrink the generated dependency bundle while keeping names available in stacks.

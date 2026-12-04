@@ -20,6 +20,13 @@ import { SelectionOverlay } from './SelectionOverlay'
 import { encodeInWorker } from './encodePng'
 import { getExportInkShapes, renderExportInk } from './inkExport'
 import type { FreehandShape } from './freehandSvg'
+import {
+  clearStartupPreview,
+  needsTldrawKey,
+  openCaptureStream,
+  takeStartupCapture,
+  type LiveCapture,
+} from './startupCapture'
 const components = {
   Background: () => null,
   PageMenu: null,
@@ -95,14 +102,10 @@ function App() {
   const stillLayer = useRef<HTMLDivElement>(null)
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [still, setStill] = useState<HTMLCanvasElement | HTMLImageElement | null>(null)
-  const activeCapture = useRef<{
-    stream: MediaStream
-    video: HTMLVideoElement
-    sourceId: string
-  } | null>(null)
+  const activeCapture = useRef<LiveCapture | null>(null)
   const [size, setSize] = useState({ w: 1600, h: 900 })
   const [crop, setCrop] = useState<CaptureRect>({ ...FULL })
-  const [area, setArea] = useState({ width: 1000, height: 650 })
+  const [area, setArea] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const [mode, setMode] = useState<'blank' | 'live' | 'frozen' | 'image'>('blank')
   const [label, setLabel] = useState('Whiteboard')
   const [sourcePicker, setSourcePicker] = useState<{ sources?: Source[]; attempt: number } | null>(
@@ -223,7 +226,10 @@ function App() {
   )
   // Let the browser present the video directly. React updates the clip and transform on view changes.
   useLayoutEffect(() => {
-    if (video) liveLayer.current?.append(video)
+    if (video) {
+      liveLayer.current?.append(video)
+      clearStartupPreview()
+    }
     return () => video?.remove()
   }, [video])
   useLayoutEffect(() => {
@@ -240,11 +246,14 @@ function App() {
     syncSize()
     return () => video.removeEventListener('resize', syncSize)
   }, [mode, video])
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) =>
-      setArea({ width: entry.contentRect.width, height: entry.contentRect.height }),
-    )
-    if (stage.current) observer.observe(stage.current)
+  useLayoutEffect(() => {
+    const element = stage.current
+    if (!element) return
+    const resize = ({ width, height }: DOMRectReadOnly) =>
+      setArea((area) => (area.width === width && area.height === height ? area : { width, height }))
+    resize(element.getBoundingClientRect())
+    const observer = new ResizeObserver(([entry]) => resize(entry.contentRect))
+    observer.observe(element)
     return () => observer.disconnect()
   }, [])
   const minZoom = Math.min(0.125, view.zoom)
@@ -268,18 +277,17 @@ function App() {
     closeSourcePicker()
     setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
   }
-  const startCapture = async (selection?: {
-    id: string
-    crop?: CaptureRect
-    reuseStream?: boolean
-    offer?: number
-  }) => {
+  const startCapture = async (
+    selection?: { id: string; crop?: CaptureRect; reuseStream?: boolean; offer?: number },
+    startupCapture?: Promise<LiveCapture>,
+  ) => {
     const id = selection?.id
     const nextCrop = selection?.crop ?? { ...FULL }
     const attempt = ++sourceAttempt.current
     setBusy(true)
-    let next: MediaStream | null = null
+    let next: LiveCapture | null = null
     try {
+      if (!startupCapture) clearStartupPreview()
       if (id && window.desktop && !selection?.crop)
         await window.desktop.selectSource(id, selection?.offer)
       if (attempt !== sourceAttempt.current) return
@@ -298,23 +306,17 @@ function App() {
           return
         }
       }
-      next = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 30 } },
-        audio: false,
-      })
-      const video = document.createElement('video')
-      video.muted = true
-      video.playsInline = true
-      video.srcObject = next
-      await video.play()
+      next = await (startupCapture ?? openCaptureStream(id))
+      const { stream, video } = next
       if (attempt !== sourceAttempt.current) {
-        next.getTracks().forEach((t) => t.stop())
+        stream.getTracks().forEach((t) => t.stop())
         return
       }
+      if (!stream.active) throw new Error('Screen sharing ended before the canvas was ready.')
       stopStream()
       setVideo(video)
-      activeCapture.current = { stream: next, video, sourceId: id || '' }
-      const track = next.getVideoTracks()[0]
+      activeCapture.current = next
+      const track = stream.getVideoTracks()[0]
       track.onended = () => {
         if (state.current.mode !== 'frozen') freezeFrame(video)
         stopStream()
@@ -325,8 +327,9 @@ function App() {
       setLabel(sources?.find((s) => s.id === id)?.name || track.label || 'Screen')
       showCapture(video, nextCrop)
     } catch (error) {
-      next?.getTracks().forEach((t) => t.stop())
+      next?.stream.getTracks().forEach((t) => t.stop())
       if (attempt === sourceAttempt.current) {
+        clearStartupPreview()
         if (selection?.offer !== undefined) closeSourcePicker()
         fail(error)
       }
@@ -425,6 +428,7 @@ function App() {
       const url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
       const image = await loadImage(url).finally(() => URL.revokeObjectURL(url))
       sourceAttempt.current++
+      clearStartupPreview()
       stopStream()
       setVideo(null)
       setStill(image)
@@ -439,6 +443,7 @@ function App() {
   }
   function whiteboard() {
     sourceAttempt.current++
+    clearStartupPreview()
     stopStream()
     setVideo(null)
     setStill(null)
@@ -753,7 +758,12 @@ function App() {
       if (value === 'paste') void pasteScreenshot()
       else if (typeof value === 'object') fail(new Error(value.error))
     })
-    window.desktop?.captureReady().catch(fail)
+    const startup = takeStartupCapture()
+    if (startup.pending) {
+      const { request, capture } = startup.pending
+      void startCapture({ id: request.sourceId, crop: request.crop }, capture)
+    }
+    if (startup.error) fail(startup.error)
     return () => {
       off?.()
       command?.()
@@ -963,7 +973,7 @@ function App() {
   )
 }
 createRoot(document.getElementById('root')!).render(
-  import.meta.env.PROD && !import.meta.env.VITE_TLDRAW_LICENSE_KEY ? (
+  needsTldrawKey ? (
     <div style={{ padding: 40, maxWidth: 680 }}>
       <h2>Add your tldraw key to finish this desktop build</h2>
       <p>

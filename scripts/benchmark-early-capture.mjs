@@ -27,11 +27,32 @@ const serverFor = (run) =>
             children: `
         const time = () => performance.timeOrigin + performance.now()
         window.startupTiming = {}
+        const media = navigator.mediaDevices
+        if (media) {
+          const capture = media.getDisplayMedia.bind(media)
+          media.getDisplayMedia = async (...args) => {
+            window.startupTiming.request = time()
+            const stream = await capture(...args)
+            window.startupTiming.stream = time()
+            return stream
+          }
+        }
+        // Older checkouts painted the video into a canvas instead of attaching a video element.
+        const drawImage = CanvasRenderingContext2D.prototype.drawImage
+        CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+          const result = drawImage.call(this, source, ...args)
+          if (!window.startupTiming.videoAttached && this.canvas.matches('canvas.picture') &&
+              source instanceof HTMLVideoElement) {
+            window.startupTiming.videoAttached = time()
+            requestAnimationFrame(() => { window.startupTiming.frame = time() })
+          }
+          return result
+        }
         const check = new MutationObserver(() => {
           const ready = document.querySelector('.tl-canvas') && document.querySelector('[aria-label="Pen"]')
           if (ready && !window.startupTiming.tools) window.startupTiming.tools = time()
-          const video = document.querySelector('.picture:not([hidden]) video')
-          if (video && video.videoWidth && !window.startupTiming.videoAttached) {
+          const video = document.querySelector('.startup-picture video, .picture:not([hidden]) video')
+          if (video && !window.startupTiming.videoAttached) {
             window.startupTiming.videoAttached = time()
             video.requestVideoFrameCallback(() => { window.startupTiming.frame = time() })
           }
@@ -85,12 +106,19 @@ try {
         throw new Error('The native capture picker did not load')
       })
       const page = await findEditorWindow(app)
-      await page.waitForFunction(
-        () => window.startupTiming?.tools && window.startupTiming?.frame,
-        null,
-        { timeout: 10000 },
-      )
-      const { tools, frame, videoAttached, started } = await page.evaluate(() => ({
+      try {
+        await page.waitForFunction(
+          () => window.startupTiming?.tools && window.startupTiming?.frame,
+          null,
+          { timeout: 10000 },
+        )
+      } catch (error) {
+        const timing = await page.evaluate(() => window.startupTiming)
+        throw new Error(`A startup capture did not present a frame: ${JSON.stringify(timing)}`, {
+          cause: error,
+        })
+      }
+      const { tools, frame, videoAttached, request, stream, started } = await page.evaluate(() => ({
         ...window.startupTiming,
         started: performance.timeOrigin,
       }))
@@ -99,7 +127,10 @@ try {
         frameAfterNavigationMs: ms(frame - started),
         firstVisibleFrameMs: ms(frame - selection),
         videoAttachedMs: ms(videoAttached - selection),
+        mediaRequestMs: ms(request - selection),
+        mediaStreamMs: ms(stream - selection),
         drawingToolsMs: ms(tools - selection),
+        drawingToolsAfterNavigationMs: ms(tools - started),
         selectedAfterNavMs: ms(selection - started),
         videoBeforeTools: frame < tools,
       }
@@ -120,7 +151,10 @@ try {
         frameAfterNavigationMs: median('frameAfterNavigationMs'),
         firstVisibleFrameMs: median('firstVisibleFrameMs'),
         videoAttachedMs: median('videoAttachedMs'),
+        mediaRequestMs: median('mediaRequestMs'),
+        mediaStreamMs: median('mediaStreamMs'),
         drawingToolsMs: median('drawingToolsMs'),
+        drawingToolsAfterNavigationMs: median('drawingToolsAfterNavigationMs'),
       },
       measured,
     }),

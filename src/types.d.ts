@@ -1,4 +1,5 @@
 type CaptureRect = { x: number; y: number; w: number; h: number }
+type CaptureSelection = { sourceId: string; crop: CaptureRect; reuseStream: boolean }
 type Source = { id: string; name: string; displayId: string; thumbnail?: string; offer?: number }
 interface Window {
   desktop?: {
@@ -29,9 +30,7 @@ interface Window {
     beginSave(): Promise<number>
     save(token: number, data: ArrayBuffer | null): Promise<{ name: string } | null>
     clipboardImage(): Promise<ArrayBuffer | null>
-    onCapture(
-      fn: (data: { sourceId: string; crop: CaptureRect; reuseStream: boolean }) => void,
-    ): () => void
+    onCapture(fn: (data: CaptureSelection) => void): () => void
     onCommand(fn: (command: string | { error: string }) => void): () => void
   }
 }
