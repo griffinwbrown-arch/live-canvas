@@ -1,4 +1,12 @@
-import { b64Vecs, type Box, type Editor, type TLDrawShape, type TLShapeId } from 'tldraw'
+import {
+  b64Vecs,
+  type Box,
+  type Editor,
+  type TLDrawShape,
+  type TLPageId,
+  type TLShapeId,
+  type TLTheme,
+} from 'tldraw'
 
 type Segments = TLDrawShape['props']['segments']
 type StrokeBounds = { left: number; top: number; right: number; bottom: number }
@@ -6,6 +14,29 @@ type StrokeBounds = { left: number; top: number; right: number; bottom: number }
 // Match tldraw's default per-stroke limit. Keep larger imported paths in the export.
 const maxPointsPerStroke = 600
 const strokeBounds = new WeakMap<Segments, StrokeBounds | null>()
+
+const staticShapes = new Set([
+  'arrow',
+  'draw',
+  'frame',
+  'geo',
+  'group',
+  'highlight',
+  'line',
+  'note',
+  'text',
+])
+type InkImage = {
+  page: TLPageId
+  shapes: number
+  bindings: number
+  theme: TLTheme
+  colorMode: 'dark' | 'light'
+  bounds: string
+  fonts: [FontFace, FontFace['status']][]
+  image: HTMLImageElement
+}
+const previousInk = new WeakMap<Editor, InkImage>()
 
 function getStrokeBounds(segments: Segments) {
   const cached = strokeBounds.get(segments)
@@ -77,4 +108,83 @@ export function getInkExportIds(editor: Editor, region: Box) {
   // when a frame is exported on its own.
   if (offscreenId && ids.length === 1 && editor.isShapeFrameLike(ids[0])) ids.push(offscreenId)
   return ids
+}
+
+function loadSvg(blob: Blob) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = reject
+    reader.onload = () => {
+      const image = new Image()
+      image.onload = () => resolve(image)
+      image.onerror = reject
+      // Text inside foreignObject can be drawn to a canvas from an SVG data URL.
+      image.src = String(reader.result)
+    }
+    reader.readAsDataURL(blob)
+  })
+}
+
+export async function renderExportInk(editor: Editor, bounds: Box) {
+  const page = editor.getCurrentPageId()
+  const shapeHistory = editor.store.query.filterHistory('shape')
+  const bindingHistory = editor.store.query.filterHistory('binding')
+  const shapes = shapeHistory.get()
+  const bindings = bindingHistory.get()
+  const theme = editor.getCurrentTheme()
+  const colorMode = editor.getColorMode()
+  const key = `${bounds.x},${bounds.y},${bounds.w},${bounds.h}`
+  const fonts = editor.getContainer().ownerDocument.fonts
+  const cached = previousInk.get(editor)
+  if (
+    cached?.page === page &&
+    cached.shapes === shapes &&
+    cached.bindings === bindings &&
+    cached.theme === theme &&
+    cached.colorMode === colorMode &&
+    cached.bounds === key &&
+    fonts.status === 'loaded' &&
+    fonts.size === cached.fonts.length &&
+    Array.from(fonts).every(
+      (font, i) => cached.fonts[i][0] === font && cached.fonts[i][1] === font.status,
+    )
+  )
+    return cached.image
+
+  previousInk.delete(editor)
+  const ids = getInkExportIds(editor, bounds)
+  if (!ids.length) return null
+  // The SVG exporter registers temporary fonts while rendering. Match the editor's font set at entry.
+  const fontStates: InkImage['fonts'] = Array.from(fonts, (font) => [font, font.status])
+  const result = await editor.toImage(ids, {
+    format: 'svg',
+    background: false,
+    padding: 0,
+    bounds,
+    pixelRatio: 1,
+    scale: 1,
+  })
+  const image = await loadSvg(result.blob)
+  if (
+    result.blob.size <= 1_000_000 &&
+    image.naturalWidth * image.naturalHeight <= 8_500_000 &&
+    editor.getCurrentPageId() === page &&
+    shapeHistory.get() === shapes &&
+    bindingHistory.get() === bindings &&
+    editor.getCurrentTheme() === theme &&
+    editor.getColorMode() === colorMode &&
+    fonts.status === 'loaded' &&
+    editor.getCurrentPageShapes().every((shape) => staticShapes.has(shape.type))
+  )
+    previousInk.set(editor, {
+      page,
+      shapes,
+      bindings,
+      theme,
+      colorMode,
+      bounds: key,
+      fonts: fontStates,
+      image,
+    })
+  return image
 }

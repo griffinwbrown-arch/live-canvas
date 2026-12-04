@@ -9,6 +9,7 @@ const root = path.resolve(process.argv[2] || '.')
 process.chdir(root)
 const port = 18440
 let checksFiltering = false
+let checksReuse = false
 const server = await createServer({
   root,
   server: { port },
@@ -17,16 +18,33 @@ const server = await createServer({
       name: 'ink-benchmark-fixture',
       enforce: 'pre',
       transform(code, id) {
-        if (!id.replaceAll('\\', '/').endsWith('/src/main.tsx')) return
+        const file = id.replaceAll('\\', '/')
+        if (file.endsWith('/src/inkExport.ts') && code.includes('function renderExportInk'))
+          return code
+            .replace(
+              'const cached = previousInk.get(editor)',
+              'const cached = window.benchmarkAllInk ? undefined : previousInk.get(editor)',
+            )
+            .replace(
+              'const ids = getInkExportIds(editor, bounds)',
+              'const ids = window.benchmarkAllInk ? [...editor.getCurrentPageShapeIds()] : getInkExportIds(editor, bounds)',
+            )
+            .replace(
+              'previousInk.set(editor,',
+              'if (!window.benchmarkAllInk) previousInk.set(editor,',
+            )
+        if (!file.endsWith('/src/main.tsx')) return
         assert.ok(code.includes('editor.current = ed'))
         const filteredIds = 'const ids = getInkExportIds(ed, bounds)'
-        checksFiltering = code.includes(filteredIds)
+        checksReuse = code.includes('await renderExportInk(')
+        checksFiltering = checksReuse || code.includes(filteredIds)
         return (
-          "import { b64Vecs, createShapeId, toRichText } from 'tldraw'\n" +
+          "import { Box as InkBox, b64Vecs, createShapeId, toRichText } from 'tldraw'\n" +
+          (checksReuse ? "import { getInkExportIds } from './inkExport'\n" : '') +
           code
             .replace(
               'editor.current = ed',
-              'editor.current = ed; Object.assign(window, { benchmarkEditor: ed, b64Vecs, createShapeId, toRichText })',
+              `editor.current = ed; Object.assign(window, { benchmarkEditor: ed, InkBox, b64Vecs, createShapeId, toRichText${checksFiltering ? ', benchmarkInkIds: getInkExportIds' : ''} })`,
             )
             .replace(
               filteredIds,
@@ -150,17 +168,17 @@ try {
       if (next && !saved) stats.durations.push(performance.now() - stats.started)
       saved = next
     }).observe(status, { childList: true, characterData: true, subtree: true })
-    return { start, end, count: totalShapes }
+    return { start, end, center: { x: center.x, y: center.y }, count: totalShapes }
   }, count)
 
   const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
   let saves = 0
-  const saveSnip = async () => {
+  const saveSnip = async (offset = 0) => {
     await bar.getByRole('button', { name: 'Save options' }).click()
     await page.getByRole('button', { name: 'Save snip' }).click()
-    await page.mouse.move(fixture.start.x, fixture.start.y)
+    await page.mouse.move(fixture.start.x + offset, fixture.start.y)
     await page.mouse.down()
-    await page.mouse.move(fixture.end.x, fixture.end.y)
+    await page.mouse.move(fixture.end.x + offset, fixture.end.y)
     await page.mouse.up()
     await page.waitForFunction(
       (samples) => window.snipBenchmark.durations.length === samples,
@@ -191,11 +209,13 @@ try {
         }
         const { width, height } = image.getSize()
         const reference = referencePath ? nativeImage.createFromPath(referencePath) : null
+        const corner = ((height - 2) * width + 1) * 4
         return {
           width,
           height,
           colored,
           inked,
+          cornerRgb: [...bitmap.subarray(corner, corner + 3)].reverse(),
           matchesReference:
             reference &&
             reference.getSize().width === width &&
@@ -205,22 +225,129 @@ try {
       },
       { file, referencePath },
     )
-  async function compareWithAllInk(file, folder) {
+  async function compareWithAllInk(file, folder, offset = 0) {
     const reference = await setDestination(folder, true)
-    await saveSnip()
+    await saveSnip(offset)
     const result = await inspectSnip(file, reference)
     assert.ok(result.matchesReference, `Pixels changed in ${folder}`)
     return result
   }
   for (let i = 0; i < 4; i++) await saveSnip()
   const stats = await page.evaluate(() => window.snipBenchmark)
+  const lookupMs = checksFiltering
+    ? await page.evaluate(({ x, y }) => {
+        const { benchmarkEditor: ed, benchmarkInkIds, InkBox } = window
+        const regions = Array.from(
+          { length: 300 },
+          (_, i) => new InkBox(x - 74 + i / 8, y - 65, 152, 130),
+        )
+        const start = performance.now()
+        for (const region of regions) benchmarkInkIds(ed, region)
+        return (performance.now() - start) / regions.length
+      }, fixture.center)
+    : null
   const result = checksFiltering
     ? await compareWithAllInk(resultPath, 'unfiltered')
     : await inspectSnip(resultPath)
   assert.ok(result.width > 10 && result.height > 10 && result.colored > 50)
 
+  let liveReuse
   if (checksFiltering) {
     assert.ok(stats.svgExports.every(({ shapes }) => shapes === fixture.count - count))
+    if (checksReuse) {
+      assert.equal(stats.svgExports.length, 1, 'Three repeated snips must reuse the ink layer')
+      await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('sources')
+        ipcMain.handle('sources', () => [{ id: 'screen:ink-benchmark', name: 'Ink benchmark' }])
+        ipcMain.removeHandler('select-source')
+        ipcMain.handle('select-source', () => {})
+      })
+      await page.evaluate(() => {
+        const canvas = document.createElement('canvas')
+        canvas.width = 1600
+        canvas.height = 900
+        const context = canvas.getContext('2d', { alpha: false })
+        const stream = canvas.captureStream(0)
+        const [track] = stream.getVideoTracks()
+        let starter
+        window.drawBenchmarkFrame = (color) => {
+          context.fillStyle = color
+          context.fillRect(0, 0, canvas.width, canvas.height)
+          track.requestFrame()
+        }
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          starter = setInterval(() => window.drawBenchmarkFrame('white'), 30)
+          return stream
+        }
+        window.stopBenchmarkStarter = () => clearInterval(starter)
+      })
+      await bar.getByRole('button', { name: 'Source options' }).click()
+      await page.getByRole('button', { name: 'Choose screen or window' }).click()
+      await page.getByRole('button', { name: 'Ink benchmark', exact: true }).click()
+      await page.locator('.mode-button.live').waitFor()
+      const updateFrame = (color) =>
+        page.evaluate(async (next) => {
+          const video = document.querySelector('.picture video')
+          window.stopBenchmarkStarter()
+          // Allow two video presentation callbacks before sampling the modified source.
+          const present = () => new Promise((resolve) => video.requestVideoFrameCallback(resolve))
+          for (let i = 0; i < 2; i++) {
+            const frame = present()
+            window.drawBenchmarkFrame(next)
+            await frame
+          }
+        }, color)
+      const getSvgCount = () => page.evaluate(() => window.snipBenchmark.svgExports.length)
+      const lastSaveMs = () =>
+        page.evaluate(() => +window.snipBenchmark.durations.at(-1).toFixed(1))
+      const initial = await setDestination('live-first')
+      await updateFrame('white')
+      await saveSnip()
+      const afterFirst = await getSvgCount()
+      const firstMs = await lastSaveMs()
+      const changed = await setDestination('live-changed-frame')
+      await updateFrame('#73bd90')
+      await saveSnip()
+      const updatedFrameMs = await lastSaveMs()
+      assert.equal(await getSvgCount(), afterFirst, 'A new video frame must reuse unchanged ink')
+      const firstFrame = await inspectSnip(initial)
+      const secondFrame = await compareWithAllInk(changed, 'live-changed-frame-unfiltered')
+      assert.notDeepEqual(
+        firstFrame.cornerRgb,
+        secondFrame.cornerRgb,
+        'Live exports must sample a new video frame',
+      )
+      const edited = await setDestination('live-changed-ink')
+      await page.evaluate(() => {
+        window.benchmarkEditor.updateShape({
+          id: window.createShapeId('crossing'),
+          type: 'draw',
+          props: { color: 'red' },
+        })
+      })
+      const beforeEditSave = await getSvgCount()
+      await saveSnip()
+      assert.equal(await getSvgCount(), beforeEditSave + 1, 'An ink edit must render a new layer')
+      assert.equal(
+        (await inspectSnip(edited, changed)).matchesReference,
+        false,
+        'Edited ink must affect the PNG',
+      )
+      const shifted = await setDestination('live-shifted-crop')
+      const beforeShift = await getSvgCount()
+      await saveSnip(6)
+      assert.equal(await getSvgCount(), beforeShift + 1, 'A changed crop must render a new layer')
+      await compareWithAllInk(edited, 'live-changed-ink-unfiltered')
+      await compareWithAllInk(shifted, 'live-shifted-crop-unfiltered', 6)
+      liveReuse = {
+        firstMs,
+        updatedFrameMs,
+        inkEditInvalidated: true,
+        identicalReferencePixels: true,
+      }
+      await bar.getByRole('button', { name: 'Source options' }).click()
+      await page.getByRole('button', { name: 'Whiteboard', exact: true }).click()
+    }
     await page.evaluate(() => {
       const ed = window.benchmarkEditor
       ed.deleteShapes(
@@ -244,23 +371,25 @@ try {
     )
   })
   const emptyPath = await setDestination('empty')
-  for (let i = 0; i < 4; i++) await saveSnip()
+  for (let i = 0; i < 4; i++) await saveSnip(i * 2)
   const empty = await inspectSnip(emptyPath)
   assert.equal(empty.inked, 0)
   const emptyStats = await page.evaluate(() => window.snipBenchmark)
   assert.equal(emptyStats.svgExports.length - svgCount, checksFiltering ? 0 : 4)
-  const median = (values) =>
-    +values
-      .slice(1)
-      .sort((a, b) => a - b)[1]
-      .toFixed(1)
+  const median = (values) => {
+    const warm = values.slice(1).sort((a, b) => a - b)
+    return warm.length ? +warm[Math.floor(warm.length / 2)].toFixed(1) : null
+  }
   console.log(
     JSON.stringify({
       root,
       totalShapes: fixture.count,
       firstSaveMs: +stats.durations[0].toFixed(1),
       savedMs: median(stats.durations),
+      firstInkExportMs: +stats.svgExports[0].elapsed.toFixed(1),
       inkExportMs: median(stats.svgExports.map((sample) => sample.elapsed)),
+      inkLookupMs: lookupMs === null ? null : +lookupMs.toFixed(4),
+      liveReuse,
       shapesSentToExporter: stats.svgExports.map((sample) => sample.shapes),
       emptySnipMs: median(emptyStats.durations.slice(sampleCount)),
       result,

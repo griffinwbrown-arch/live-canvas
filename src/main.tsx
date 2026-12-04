@@ -16,7 +16,7 @@ import { PointerControl } from './PointerControl'
 import { useViewGestures } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
 import { encodeInWorker } from './encodePng'
-import { getInkExportIds } from './inkExport'
+import { renderExportInk } from './inkExport'
 const components = {
   Background: () => null,
   PageMenu: null,
@@ -40,13 +40,6 @@ type StillPng = {
 }
 // The helper already resolves absolute URLs, including Electron's live-canvas scheme.
 const assetUrls = getAssetUrlsByMetaUrl((url) => url)
-const readBlob = (blob: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader()
-    r.onload = () => resolve(String(r.result))
-    r.onerror = reject
-    r.readAsDataURL(blob)
-  })
 const loadImage = (src: string) =>
   new Promise<HTMLImageElement>((resolve, reject) => {
     const i = new Image()
@@ -413,23 +406,10 @@ function App() {
       )
       ctx.restore()
     }
-    const ed = editor.current!
     const ink = pixelRect(rect ?? FULL, page.w, page.h)
     const bounds = new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h)
-    const ids = getInkExportIds(ed, bounds)
-    if (ids.length) {
-      const result = await ed.toImage(ids, {
-        format: 'svg',
-        background: false,
-        padding: 0,
-        bounds,
-        pixelRatio: 1,
-        scale: 1,
-      })
-      // An SVG data URL keeps text rendered through foreignObject readable by Chromium's canvas.
-      const image = await loadImage(await readBlob(result.blob))
-      ctx.drawImage(image, 0, 0, output.width, output.height)
-    }
+    const overlay = await renderExportInk(editor.current!, bounds)
+    if (overlay) ctx.drawImage(overlay, 0, 0, output.width, output.height)
     return output
   }
   async function exportImage(action: 'copy' | 'save', rect?: CaptureRect) {
