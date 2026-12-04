@@ -119,22 +119,42 @@ export function getInkExportIds(editor: Editor, region: Box) {
   return ids
 }
 
-function loadSvg(blob: Blob) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
+function svgDataUrl(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onerror = reject
-    reader.onload = () => {
-      const image = new Image()
-      image.onload = () => resolve(image)
-      image.onerror = reject
-      // Text inside foreignObject can be drawn to a canvas from an SVG data URL.
-      image.src = String(reader.result)
-    }
+    reader.onload = () => resolve(String(reader.result))
     reader.readAsDataURL(blob)
   })
 }
 
-export async function renderExportInk(editor: Editor, bounds: Box) {
+async function loadSvg(blob: Blob, useObjectUrl: boolean): Promise<HTMLImageElement> {
+  const url = useObjectUrl ? URL.createObjectURL(blob) : await svgDataUrl(blob)
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image()
+      image.onload = () => resolve(image)
+      image.onerror = reject
+      image.src = url
+    })
+  } catch (error) {
+    if (!useObjectUrl) throw error
+    return loadSvg(blob, false)
+  } finally {
+    if (useObjectUrl) URL.revokeObjectURL(url)
+  }
+}
+
+export function getExportInkShapes(editor: Editor, bounds: Box) {
+  const ids = getInkExportIds(editor, bounds)
+  return { ids, visibleInk: ids.length ? getFreehandShapes(editor, ids) : [] }
+}
+
+export async function renderExportInk(
+  editor: Editor,
+  bounds: Box,
+  selection?: ReturnType<typeof getExportInkShapes>,
+) {
   const page = editor.getCurrentPageId()
   const shapeHistory = editor.store.query.filterHistory('shape')
   const bindingHistory = editor.store.query.filterHistory('binding')
@@ -159,9 +179,8 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
   if (reusable && cached.shapes === shapes) return cached.image
 
   previousInk.delete(editor)
-  const ids = getInkExportIds(editor, bounds)
+  const { ids, visibleInk } = selection ?? getExportInkShapes(editor, bounds)
   if (!ids.length) return null
-  const visibleInk = getFreehandShapes(editor, ids)
   const lastVisibleInk = reusable ? cached.visibleInk : null
   if (
     lastVisibleInk &&
@@ -192,7 +211,8 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
       : null
   const text = update ? '' : await render(ids)
   const blob = update?.blob ?? new Blob([text], { type: 'image/svg+xml' })
-  const image = await loadSvg(blob)
+  // Plain strokes are self-contained. Keep data URLs for SVGs that may embed foreignObject text.
+  const image = await loadSvg(blob, !!visibleInk && blob.size >= 256_000)
   // A single cached freehand board can have thousands of long pressure paths.
   const svgLimit = freehand ? 6_000_000 : 1_000_000
   const fitsRasterBudget = image.naturalWidth * image.naturalHeight <= 8_500_000

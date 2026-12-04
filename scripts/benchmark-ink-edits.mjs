@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
@@ -9,6 +10,8 @@ const shapeCount = Number(process.argv[3] || 780)
 const pointCount = Number(process.argv[4] || 84)
 const profile = process.env.LIVE_CANVAS_PROFILE_INK_EDITS === '1'
 const distinctPressure = process.env.LIVE_CANVAS_DISTINCT_PRESSURE === '1'
+const mainSource = readFileSync(path.join(root, 'electron/main.cjs'), 'utf8')
+const clipboardHistorySize = Number(/const maxClipboardPngs = (\d+)/.exec(mainSource)?.[1] ?? 1)
 assert.ok(Number.isInteger(shapeCount) && shapeCount >= 100 && shapeCount <= 2400)
 assert.ok(Number.isInteger(pointCount) && pointCount >= 25 && pointCount <= 600)
 process.chdir(root)
@@ -16,6 +19,7 @@ const port = 18448
 let freehandLimit = 0
 let canReuseOffscreenPng = false
 let canReuseClipboardImage = false
+let canRecallPng = false
 let svgMethod = 'toImage'
 function timeStages(code, stages) {
   if (!profile) return code
@@ -58,14 +62,20 @@ const server = await createServer({
           const image = code
             .split('\n')
             .find((line) => line.includes('const image =') && line.includes('await loadSvg('))
-          return timeStages(code, image ? { raster: image } : {}).replace(
-            'const cached = previousInk.get(editor)',
-            'const cached = window.benchmarkFullInk ? undefined : previousInk.get(editor)',
-          )
+          return timeStages(code, image ? { raster: image } : {})
+            .replace(
+              'const cached = previousInk.get(editor)',
+              'const cached = window.benchmarkFullInk ? undefined : previousInk.get(editor)',
+            )
+            .replace(
+              '!!visibleInk && blob.size',
+              '!window.benchmarkFullInk && !!visibleInk && blob.size',
+            )
         }
         if (!file.endsWith('/src/main.tsx')) return
         canReuseOffscreenPng = code.includes('cached.overlay === overlay')
         canReuseClipboardImage = code.includes('await desktop.copy(revision)')
+        canRecallPng = code.includes('const recent = recentPngs.current')
         const overlay = code
           .split('\n')
           .find(
@@ -81,6 +91,10 @@ const server = await createServer({
           .replace(
             'const cached = stillPng.current',
             'const cached = window.benchmarkFullInk ? undefined : stillPng.current',
+          )
+          .replace(
+            'const recent = recentPngs.current',
+            'const recent = window.benchmarkFullInk ? [] : recentPngs.current',
           )
           .replaceAll('await desktop.copy(', 'await window.benchmarkCopy(desktop.copy, ')
           .replace(
@@ -275,18 +289,40 @@ try {
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     )
   const first = await copy()
+  if (canRecallPng)
+    await app.evaluate(() => {
+      globalThis.inkEditFirstPng = globalThis.inkEditImage
+    })
   const edits = []
   for (let i = 0; i < 8; i++) {
     await page.evaluate((i) => {
       const { editor, createShapeId } = window.inkEditFixture
       const stroke = window.makeEditedStroke(Math.floor(i / 4))
-      if (i % 4 === 0) editor.createShape(stroke)
+      if (i % 4 === 0) {
+        editor.markHistoryStoppingPoint('append temporary ink')
+        editor.createShape(stroke)
+      }
       if (i % 4 === 1)
         editor.updateShape({ id: stroke.id, type: stroke.type, props: { color: 'red' } })
       if (i % 4 === 2) editor.updateShape({ id: stroke.id, type: stroke.type, x: stroke.x + 115 })
-      if (i % 4 === 3) editor.deleteShape(createShapeId(`edited-${Math.floor(i / 4)}`))
+      if (i === 3) editor.deleteShape(createShapeId('edited-0'))
+      if (i === 7) editor.undo()
     }, i)
-    edits.push(await copy())
+    const result = await copy()
+    edits.push(result)
+    if (canRecallPng && i % 4 === 3) {
+      const retainedBytes =
+        first.copyBytes[0] +
+        edits.slice(-4, -1).reduce((sum, edit) => sum + edit.copyBytes.at(-1), 0)
+      if (retainedBytes <= 8_000_000) {
+        assert.equal(result.encodes, 0, 'Restoring a recent canvas should skip PNG encoding')
+        if (clipboardHistorySize >= 4) assert.deepEqual(result.copyBytes, [0])
+        assert.ok(
+          await app.evaluate(() => globalThis.inkEditFirstPng.equals(globalThis.inkEditImage)),
+          'Restoring a recent canvas should reuse its exact PNG bytes',
+        )
+      }
+    }
   }
   assert.equal(first.renders[0].count, shapeCount)
   const incremental = first.renders[0].bytes <= freehandLimit
@@ -319,12 +355,13 @@ try {
     offscreen.push(result)
   }
   if (canReuseClipboardImage && incremental) {
-    await page.evaluate(async () => {
+    await page.evaluate(async (limit) => {
       const png = await new Promise((resolve) =>
         document.createElement('canvas').toBlob(resolve, 'image/png'),
       )
-      await window.desktop.copy(await png.arrayBuffer())
-    })
+      const bytes = await png.arrayBuffer()
+      for (let i = 0; i < limit; i++) await window.desktop.copy(bytes)
+    }, clipboardHistorySize)
     const retried = await copy()
     assert.equal(retried.encodes, 0)
     assert.equal(retried.copyBytes.length, 2)
@@ -386,9 +423,11 @@ try {
     if (incremental && edit === 'mixed') assert.ok(rendered.renders[0].count > shapeCount)
     await compareWithFullRender(edit)
   }
-  const durations = edits.map((run) => run.elapsedMs).sort((a, b) => a - b)
-  const mid = durations.length / 2
-  const offscreenDurations = offscreen.map((row) => row.elapsedMs).sort((a, b) => a - b)
+  const median = (runs) => {
+    const durations = runs.map((run) => run.elapsedMs).sort((a, b) => a - b)
+    const mid = durations.length / 2
+    return +((durations[mid - 1] + durations[mid]) / 2).toFixed(1)
+  }
   console.log(
     JSON.stringify({
       root,
@@ -396,9 +435,11 @@ try {
       pointCount,
       distinctPressure,
       first,
-      medianMs: +((durations[mid - 1] + durations[mid]) / 2).toFixed(1),
+      medianMs: median(edits),
+      visibleMedianMs: median(edits.filter((_, i) => i % 4 !== 3)),
+      restoredMedianMs: median(edits.filter((_, i) => i % 4 === 3)),
       edits,
-      offscreenMedianMs: +((offscreenDurations[2] + offscreenDurations[3]) / 2).toFixed(1),
+      offscreenMedianMs: median(offscreen),
       offscreen,
       identicalReferencePixels: true,
     }),

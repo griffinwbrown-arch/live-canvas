@@ -46,6 +46,14 @@ const server = await createServer({
           (checksReuse ? "import { getInkExportIds } from './inkExport'\n" : '') +
           code
             .replace(
+              'const cached = stillPng.current',
+              'const cached = window.benchmarkAllInk ? undefined : stillPng.current',
+            )
+            .replace(
+              'const recent = recentPngs.current',
+              'const recent = window.benchmarkAllInk ? [] : recentPngs.current',
+            )
+            .replace(
               'editor.current = ed',
               `editor.current = ed; Object.assign(window, { benchmarkEditor: ed, InkBox, b64Vecs, createShapeId, toRichText${checksFiltering ? ', benchmarkInkIds: getInkExportIds' : ''} })`,
             )

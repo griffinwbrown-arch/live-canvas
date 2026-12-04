@@ -247,10 +247,19 @@ async function resolveWindowSelection(id, generation) {
   return fresh
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+const pngReuseBudget = 8_000_000
+const maxClipboardPngs = 4
 let validatedPng = null
 let pngValidationGeneration = 0
-let cachedClipboardImage = null
+const cachedClipboardImages = new Map()
+let cachedClipboardBytes = 0
 let clipboardImageRevision = 0
+
+function clearCachedClipboardImages() {
+  cachedClipboardImages.clear()
+  cachedClipboardBytes = 0
+}
+
 async function pngFrom(data, streamLargeRgb = false) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
@@ -260,7 +269,8 @@ async function pngFrom(data, streamLargeRgb = false) {
     const generation = pngValidationGeneration
     const streamed = streamLargeRgb && (await validateCanvasPng(png))
     if (!streamed && nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
-    if (generation === pngValidationGeneration) validatedPng = png.length <= 8_000_000 ? png : null
+    if (generation === pngValidationGeneration)
+      validatedPng = png.length <= pngReuseBudget ? png : null
   }
   return png
 }
@@ -465,10 +475,14 @@ app.whenReady().then(async () => {
   main.on('leave-full-screen', () => fullScreenChanged(false))
   handle('crop-screen', cropScreen)
   handle('copy-image', async (data) => {
-    // Only the most recent successful copy can be replayed without resending the PNG.
     if (typeof data === 'number') {
-      if (data !== cachedClipboardImage?.revision) return 0
-      await clipboard.write([cachedClipboardImage.item])
+      const cached = cachedClipboardImages.get(data)
+      if (!cached) return 0
+      await clipboard.write([cached.item])
+      if (cachedClipboardImages.get(data) === cached) {
+        cachedClipboardImages.delete(data)
+        cachedClipboardImages.set(data, cached)
+      }
       return data
     }
 
@@ -479,9 +493,19 @@ app.whenReady().then(async () => {
     const item = new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })
     await clipboard.write([item])
     if (generation !== pngValidationGeneration) return 0
-    cachedClipboardImage =
-      png.length <= 8_000_000 ? { revision: ++clipboardImageRevision, item } : null
-    return cachedClipboardImage?.revision ?? 0
+    if (png.length > pngReuseBudget) {
+      clearCachedClipboardImages()
+      return 0
+    }
+    const revision = ++clipboardImageRevision
+    cachedClipboardImages.set(revision, { item, bytes: png.length })
+    cachedClipboardBytes += png.length
+    while (cachedClipboardImages.size > maxClipboardPngs || cachedClipboardBytes > pngReuseBudget) {
+      const oldest = cachedClipboardImages.keys().next().value
+      cachedClipboardBytes -= cachedClipboardImages.get(oldest).bytes
+      cachedClipboardImages.delete(oldest)
+    }
+    return revision
   })
   handle('clipboard-image', async () => {
     for (const item of await clipboard.read()) {
@@ -613,7 +637,7 @@ app.whenReady().then(async () => {
       clearWindowOffer()
       pngValidationGeneration++
       validatedPng = null
-      cachedClipboardImage = null
+      clearCachedClipboardImages()
       pendingSave = null
     }
   })
@@ -623,7 +647,7 @@ app.whenReady().then(async () => {
     clearWindowOffer()
     pngValidationGeneration++
     validatedPng = null
-    cachedClipboardImage = null
+    clearCachedClipboardImages()
     captureGeneration++
     pendingSave = null
     controlGeneration++

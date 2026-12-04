@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Box, Editor, Tldraw, type TLShape, type TLTheme } from 'tldraw'
+import { Box, Editor, Tldraw, type TLPageId, type TLShape, type TLTheme } from 'tldraw'
 import { getAssetUrlsByMetaUrl } from '@tldraw/assets/urls'
 import { FULL, canvasView, navigateView, cropFromView, pixelRect } from './geometry.mjs'
 import 'tldraw/tldraw.css'
@@ -10,7 +10,8 @@ import { useViewGestures, type ViewStep } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
 import { SelectionOverlay } from './SelectionOverlay'
 import { encodeInWorker } from './encodePng'
-import { renderExportInk } from './inkExport'
+import { getExportInkShapes, renderExportInk } from './inkExport'
+import type { FreehandShape } from './freehandSvg'
 const components = {
   Background: () => null,
   PageMenu: null,
@@ -24,15 +25,21 @@ const components = {
   HelperButtons: null,
 }
 const camera = { isLocked: true, wheelBehavior: 'none' as const, zoomSteps: [0.125, 1, 8] }
-type StillPng = {
+type PngView = {
+  pageId: TLPageId
   picture: HTMLCanvasElement | HTMLImageElement | null
-  shapes: TLShape[]
   theme: TLTheme
   dark: boolean
   bounds: string
   blob: Blob
+}
+type StillPng = PngView & {
+  shapes: TLShape[]
   overlay: HTMLImageElement | null
 }
+type RecentPng = PngView & { ink: FreehandShape[] }
+const stillPngBudget = 8_000_000
+const maxRecentPngs = 4
 // The helper already resolves absolute URLs, including Electron's live-canvas scheme.
 const assetUrls = getAssetUrlsByMetaUrl((url) => url)
 const loadImage = (src: string) =>
@@ -78,6 +85,7 @@ function App() {
   const exporting = useRef(false)
   const pngWorker = useRef<Worker | null>(null)
   const stillPng = useRef<StillPng | null>(null)
+  const recentPngs = useRef<RecentPng[]>([])
   const copiedPngs = useRef(new WeakMap<Blob, number>())
   useEffect(() => {
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
@@ -115,6 +123,7 @@ function App() {
   const picture = mode === 'live' ? video : mode === 'blank' ? null : still
   useLayoutEffect(() => {
     stillPng.current = null
+    recentPngs.current = []
   }, [picture])
   const state = useRef({ mode, crop, size, view, picture })
   state.current = { mode, crop, size, view, picture }
@@ -397,10 +406,10 @@ function App() {
     setLabel('Whiteboard')
     setStatus('Blank canvas. Your existing ink is still here.')
   }
-  function inkForView(view: ReturnType<typeof canvasView>, rect?: CaptureRect) {
+  function inkBoundsForView(view: ReturnType<typeof canvasView>, rect?: CaptureRect) {
     const { page } = view
     const ink = pixelRect(rect ?? FULL, page.w, page.h)
-    return renderExportInk(editor.current!, new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h))
+    return new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h)
   }
   async function composite(
     { picture, view }: typeof state.current,
@@ -435,7 +444,10 @@ function App() {
       )
       ctx.restore()
     }
-    const overlay = preparedInk === undefined ? await inkForView(view, rect) : preparedInk
+    const overlay =
+      preparedInk === undefined
+        ? await renderExportInk(editor.current!, inkBoundsForView(view, rect))
+        : preparedInk
     if (overlay) ctx.drawImage(overlay, 0, 0, output.width, output.height)
     return output
   }
@@ -497,21 +509,44 @@ function App() {
       return encodePng(await composite(frame, rect))
 
     const ed = editor.current!
+    const pageId = ed.getCurrentPageId()
     const shapes = ed.getCurrentPageShapes()
     const theme = ed.getCurrentTheme()
     const dark = ed.user.getIsDarkMode()
     const { page, source } = view
     const bounds = JSON.stringify([page, source, rect ?? FULL])
     const cached = stillPng.current
-    const sameFrame =
-      cached?.picture === picture &&
-      cached.theme === theme &&
-      cached.dark === dark &&
-      cached.bounds === bounds
+    const sameView = (entry: PngView) =>
+      entry.pageId === pageId &&
+      entry.picture === picture &&
+      entry.theme === theme &&
+      entry.dark === dark &&
+      entry.bounds === bounds
+    const sameFrame = cached && sameView(cached)
     if (sameFrame && cached.shapes === shapes) return cached.blob
 
+    const inkBounds = inkBoundsForView(view, rect)
+    const inkShapes = getExportInkShapes(ed, inkBounds)
+    const { visibleInk } = inkShapes
+    const recent = recentPngs.current
+    // Undo or an erase can restore a previously exported view. Compare the visible records in
+    // drawing order so an offscreen edit has no effect on the lookup.
+    if (visibleInk) {
+      const index = recent.findIndex(
+        (entry) =>
+          sameView(entry) &&
+          entry.ink.length === visibleInk.length &&
+          visibleInk.every((shape, i) => entry.ink[i] === shape),
+      )
+      if (index !== -1) {
+        const [entry] = recent.splice(index, 1)
+        recent.unshift(entry)
+        return entry.blob
+      }
+    }
+
     stillPng.current = null
-    const overlay = await inkForView(view, rect)
+    const overlay = await renderExportInk(ed, inkBounds, inkShapes)
     // Reuse the encoded image when changes outside the export leave its ink layer intact.
     const blob =
       sameFrame && cached.overlay === overlay
@@ -519,14 +554,27 @@ function App() {
         : await encodePng(await composite(frame, rect, overlay))
     // Freehand ink uses no fonts, external assets, or bindings that can change independently.
     if (
-      blob.size <= 8_000_000 &&
+      blob.size <= stillPngBudget &&
       state.current.picture === picture &&
+      ed.getCurrentPageId() === pageId &&
       ed.getCurrentPageShapes() === shapes &&
       ed.getCurrentTheme() === theme &&
       ed.user.getIsDarkMode() === dark &&
       shapes.every((shape) => shape.type === 'draw' || shape.type === 'highlight')
-    )
-      stillPng.current = { picture, shapes, theme, dark, bounds, blob, overlay }
+    ) {
+      const viewPng = { pageId, picture, theme, dark, bounds, blob }
+      stillPng.current = { ...viewPng, shapes, overlay }
+      if (visibleInk) {
+        let bytes = blob.size
+        recentPngs.current = [
+          { ...viewPng, ink: visibleInk },
+          ...recent
+            .filter((entry) => entry.blob !== blob)
+            .slice(0, maxRecentPngs - 1)
+            .filter((entry) => (bytes += entry.blob.size) <= stillPngBudget),
+        ]
+      }
+    }
     return blob
   }
   async function encodePng(output: HTMLCanvasElement) {
