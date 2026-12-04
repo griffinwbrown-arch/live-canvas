@@ -11,6 +11,8 @@ files:
 asar: true
 electronDist: node_modules/electron/dist
 extraResources:
+  - from: licenses/tldraw-5.4.2.txt
+    to: licenses/tldraw-5.4.2.txt
   - from: packaging/input/InputBridge.exe
     to: input/InputBridge.exe
 win:

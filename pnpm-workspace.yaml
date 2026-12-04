@@ -2,3 +2,5 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   esbuild: true
+patchedDependencies:
+  '@tldraw/editor@5.4.2': patches/@tldraw__editor@5.4.2.patch

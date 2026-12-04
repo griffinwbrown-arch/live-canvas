@@ -1,0 +1,177 @@
+diff --git a/dist-cjs/lib/components/default-components/DefaultCanvas.js b/dist-cjs/lib/components/default-components/DefaultCanvas.js
+index f8fed42e5ee0cd3f2249131629d1428af7ce8e52..6e0dec5c8f344f8d1f40a7d7bf0bcb04dcaabdb8 100644
+--- a/dist-cjs/lib/components/default-components/DefaultCanvas.js
++++ b/dist-cjs/lib/components/default-components/DefaultCanvas.js
+@@ -188,15 +188,33 @@ function GridWrapper() {
+ }
+ function ShapesLayer({ canvasRef }) {
+   const editor = (0, import_useEditor.useEditor)();
+-  const debugSvg = (0, import_state_react.useValue)("debug svg", () => import_debug_flags.debugFlags.debugSvg.get(), [import_debug_flags.debugFlags]);
+-  const renderingShapes = (0, import_state_react.useValue)("rendering shapes", () => editor.getRenderingShapes(), [editor]);
++  const shapeElements = (0, import_react.useMemo)(() => new WeakMap(), [editor]);
++  const children = (0, import_state_react.useValue)("rendering shapes", () => {
++    const debugSvg = import_debug_flags.debugFlags.debugSvg.get();
++    return editor.getRenderingShapes().map((result) => {
++      if (debugSvg) {
++        return (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [
++          (0, import_jsx_runtime.jsx)(import_Shape.Shape, { ...result }),
++          (0, import_jsx_runtime.jsx)(DebugSvgCopy, { id: result.id, mode: "iframe" })
++        ] }, result.id + "_fragment");
++      }
++      const cached = shapeElements.get(result.shape);
++      if (cached &&
++        cached.result.id === result.id &&
++        cached.result.util === result.util &&
++        cached.result.index === result.index &&
++        cached.result.backgroundIndex === result.backgroundIndex &&
++        cached.result.opacity === result.opacity
++      ) {
++        return cached.element;
++      }
++      const element = (0, import_jsx_runtime.jsx)(import_Shape.Shape, { ...result }, result.id + "_shape");
++      shapeElements.set(result.shape, { result, element });
++      return element;
++    });
++  }, [editor, shapeElements]);
+   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_useShapeCulling.ShapeCullingProvider, { children: [
+-    renderingShapes.map(
+-      (result) => debugSvg ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_react.Fragment, { children: [
+-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Shape.Shape, { ...result }),
+-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DebugSvgCopy, { id: result.id, mode: "iframe" })
+-      ] }, result.id + "_fragment") : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_Shape.Shape, { ...result }, result.id + "_shape")
+-    ),
++    children,
+     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CullingController, {}),
+     import_environment.tlenv.isSafari && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReflowIfNeeded, { canvasRef })
+   ] });
+diff --git a/dist-esm/lib/components/default-components/DefaultCanvas.mjs b/dist-esm/lib/components/default-components/DefaultCanvas.mjs
+index 611ee4441f6c450640737c3ba80a5dad988e5bed..3f0509d95c6a29a3a03add62ff99d6d6ac53d60d 100644
+--- a/dist-esm/lib/components/default-components/DefaultCanvas.mjs
++++ b/dist-esm/lib/components/default-components/DefaultCanvas.mjs
+@@ -3,7 +3,7 @@ import { react } from "@tldraw/state";
+ import { useQuickReactor, useValue } from "@tldraw/state-react";
+ import { objectMapValues } from "@tldraw/utils";
+ import classNames from "classnames";
+-import { Fragment as Fragment2, useEffect, useRef, useState } from "react";
++import { Fragment as Fragment2, useEffect, useMemo, useRef, useState } from "react";
+ import { tlenv } from "../../globals/environment.mjs";
+ import { useEditorComponents } from "../../hooks/EditorComponentsContext.mjs";
+ import { useCanvasEvents } from "../../hooks/useCanvasEvents.mjs";
+@@ -155,15 +155,33 @@ function GridWrapper() {
+ }
+ function ShapesLayer({ canvasRef }) {
+   const editor = useEditor();
+-  const debugSvg = useValue("debug svg", () => debugFlags.debugSvg.get(), [debugFlags]);
+-  const renderingShapes = useValue("rendering shapes", () => editor.getRenderingShapes(), [editor]);
++  const shapeElements = useMemo(() => new WeakMap(), [editor]);
++  const children = useValue("rendering shapes", () => {
++    const debugSvg = debugFlags.debugSvg.get();
++    return editor.getRenderingShapes().map((result) => {
++      if (debugSvg) {
++        return jsxs(Fragment2, { children: [
++          jsx(Shape, { ...result }),
++          jsx(DebugSvgCopy, { id: result.id, mode: "iframe" })
++        ] }, result.id + "_fragment");
++      }
++      const cached = shapeElements.get(result.shape);
++      if (cached &&
++        cached.result.id === result.id &&
++        cached.result.util === result.util &&
++        cached.result.index === result.index &&
++        cached.result.backgroundIndex === result.backgroundIndex &&
++        cached.result.opacity === result.opacity
++      ) {
++        return cached.element;
++      }
++      const element = jsx(Shape, { ...result }, result.id + "_shape");
++      shapeElements.set(result.shape, { result, element });
++      return element;
++    });
++  }, [editor, shapeElements]);
+   return /* @__PURE__ */ jsxs(ShapeCullingProvider, { children: [
+-    renderingShapes.map(
+-      (result) => debugSvg ? /* @__PURE__ */ jsxs(Fragment2, { children: [
+-        /* @__PURE__ */ jsx(Shape, { ...result }),
+-        /* @__PURE__ */ jsx(DebugSvgCopy, { id: result.id, mode: "iframe" })
+-      ] }, result.id + "_fragment") : /* @__PURE__ */ jsx(Shape, { ...result }, result.id + "_shape")
+-    ),
++    children,
+     /* @__PURE__ */ jsx(CullingController, {}),
+     tlenv.isSafari && /* @__PURE__ */ jsx(ReflowIfNeeded, { canvasRef })
+   ] });
+diff --git a/src/lib/components/default-components/DefaultCanvas.tsx b/src/lib/components/default-components/DefaultCanvas.tsx
+index 97ab732dacdedb78e1d032e774035dedebedeaad..6c18685c2e336cffa06674d5492618a611b9a560 100644
+--- a/src/lib/components/default-components/DefaultCanvas.tsx
++++ b/src/lib/components/default-components/DefaultCanvas.tsx
+@@ -1,9 +1,10 @@
+ import { react } from '@tldraw/state'
+ import { useQuickReactor, useValue } from '@tldraw/state-react'
+-import { TLShapeId } from '@tldraw/tlschema'
++import { TLShape, TLShapeId } from '@tldraw/tlschema'
+ import { objectMapValues } from '@tldraw/utils'
+ import classNames from 'classnames'
+-import { Fragment, JSX, useEffect, useRef, useState } from 'react'
++import { Fragment, JSX, useEffect, useMemo, useRef, useState } from 'react'
++import { TLRenderingShape } from '../../editor/Editor'
+ import { tlenv } from '../../globals/environment'
+ import { useEditorComponents } from '../../hooks/EditorComponentsContext'
+ import { useCanvasEvents } from '../../hooks/useCanvasEvents'
+@@ -189,21 +190,45 @@ function GridWrapper() {
+ 
+ function ShapesLayer({ canvasRef }: { canvasRef: { readonly current: HTMLDivElement | null } }) {
+ 	const editor = useEditor()
+-	const debugSvg = useValue('debug svg', () => debugFlags.debugSvg.get(), [debugFlags])
+-	const renderingShapes = useValue('rendering shapes', () => editor.getRenderingShapes(), [editor])
+-
++	const shapeElements = useMemo(
++		() => new WeakMap<TLShape, { result: TLRenderingShape; element: JSX.Element }>(),
++		[editor]
++	)
++	const children = useValue(
++		'rendering shapes',
++		() => {
++			const debugSvg = debugFlags.debugSvg.get()
++			return editor.getRenderingShapes().map((result) => {
++				if (debugSvg) {
++					return (
++						<Fragment key={result.id + '_fragment'}>
++							<Shape {...result} />
++							<DebugSvgCopy id={result.id} mode="iframe" />
++						</Fragment>
++					)
++				}
++				// Shape records are immutable. Index and opacity can still change through ancestors.
++				const cached = shapeElements.get(result.shape)
++				if (
++					cached &&
++					cached.result.id === result.id &&
++					cached.result.util === result.util &&
++					cached.result.index === result.index &&
++					cached.result.backgroundIndex === result.backgroundIndex &&
++					cached.result.opacity === result.opacity
++				) {
++					return cached.element
++				}
++				const element = <Shape key={result.id + '_shape'} {...result} />
++				shapeElements.set(result.shape, { result, element })
++				return element
++			})
++		},
++		[editor, shapeElements]
++	)
+ 	return (
+ 		<ShapeCullingProvider>
+-			{renderingShapes.map((result) =>
+-				debugSvg ? (
+-					<Fragment key={result.id + '_fragment'}>
+-						<Shape {...result} />
+-						<DebugSvgCopy id={result.id} mode="iframe" />
+-					</Fragment>
+-				) : (
+-					<Shape key={result.id + '_shape'} {...result} />
+-				)
+-			)}
++			{children}
+ 			<CullingController />
+ 			{tlenv.isSafari && <ReflowIfNeeded canvasRef={canvasRef} />}
+ 		</ShapeCullingProvider>
