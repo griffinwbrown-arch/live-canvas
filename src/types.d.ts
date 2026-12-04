@@ -25,8 +25,8 @@ interface Window {
     cropScreen(): Promise<void>
     captureReady(): Promise<void>
     copy(data: ArrayBuffer): Promise<boolean>
-    chooseSaveFile(): Promise<{ token: number; name: string } | null>
-    save(token: number, data: ArrayBuffer | null): Promise<void>
+    beginSave(): Promise<number>
+    save(token: number, data: ArrayBuffer | null): Promise<{ name: string } | null>
     clipboardImage(): Promise<ArrayBuffer | null>
     onCapture(
       fn: (data: { sourceId: string; crop: CaptureRect; reuseStream: boolean }) => void,

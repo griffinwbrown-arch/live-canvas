@@ -9,6 +9,7 @@ const root = path.resolve(process.argv[2] || '.')
 const profileExport = process.env.LIVE_CANVAS_PROFILE_EXPORT === '1'
 const hiddenExport = process.env.LIVE_CANVAS_HIDDEN_EXPORT === '1'
 const staticExport = process.env.LIVE_CANVAS_STATIC_EXPORT === '1'
+const holdSaveDialog = process.env.LIVE_CANVAS_HOLD_SAVE_DIALOG === '1'
 process.chdir(root)
 const outputDirectory = path.join(root, 'test-results')
 await mkdir(outputDirectory, { recursive: true })
@@ -48,7 +49,7 @@ try {
   await page.waitForSelector('.tl-canvas')
   const startup = performance.now() - start
   await app.evaluate(
-    ({ BrowserWindow, dialog, ipcMain, nativeImage }, { outputPath, profile }) => {
+    ({ BrowserWindow, dialog, ipcMain, nativeImage }, { outputPath, profile, holdSaveDialog }) => {
       BrowserWindow.getAllWindows()
         .find((win) => win.getTitle() === 'Live Canvas')
         .showInactive()
@@ -67,6 +68,7 @@ try {
               return decode(...args)
             } finally {
               globalThis.benchmarkPngValidationMs = performance.now() - start
+              globalThis.benchmarkPngValidatedAt = performance.now()
             }
           }
         }
@@ -75,10 +77,22 @@ try {
       dialog.showSaveDialog = async () => {
         globalThis.lastBenchmarkDialogAt = Date.now()
         globalThis.lastBenchmarkPngPath = `${outputPath}/benchmark-${++saveCount}.png`
+        if (holdSaveDialog) await new Promise((resolve) => setTimeout(resolve, 200))
+        globalThis.lastBenchmarkDialogAcceptedAt = performance.now()
         return { canceled: false, filePath: globalThis.lastBenchmarkPngPath }
       }
+      if (holdSaveDialog) {
+        const { promises } = process.getBuiltinModule('node:fs')
+        const writeFile = promises.writeFile.bind(promises)
+        promises.writeFile = async (file, ...args) => {
+          const result = await writeFile(file, ...args)
+          if (file === globalThis.lastBenchmarkPngPath)
+            globalThis.benchmarkFileWrittenAt = performance.now()
+          return result
+        }
+      }
     },
-    { outputPath: pngDirectory, profile: profileExport },
+    { outputPath: pngDirectory, profile: profileExport || holdSaveDialog, holdSaveDialog },
   )
   await page.evaluate((profile) => {
     const stats = { framesCopied: 0, measurements: [], start: 0, video: null }
@@ -180,7 +194,11 @@ try {
       (entry) => entry.name === 'TaskDuration',
     ).value
   const live = []
-  for (let i = 0; i < (profileExport || hiddenExport || staticExport ? 0 : 3); i++) {
+  for (
+    let i = 0;
+    i < (profileExport || hiddenExport || staticExport || holdSaveDialog ? 0 : 3);
+    i++
+  ) {
     const taskStart = await tasks()
     const playback = await page.evaluate(async () => {
       const stats = window.benchmark
@@ -213,6 +231,7 @@ try {
   const fullPrompts = []
   const snipStages = []
   const fullStages = []
+  const confirmationSamples = []
   const workloads = hiddenExport
     ? [
         [
@@ -225,7 +244,7 @@ try {
             }),
         ],
       ]
-    : staticExport
+    : staticExport || holdSaveDialog
       ? [[fullSamples, () => page.locator('.save-button').click()]]
       : [
           [
@@ -252,9 +271,10 @@ try {
   let firstStaticPng
   for (let i = 0; i < (hiddenExport ? 3 : 6); i++) {
     for (const [samples, trigger] of workloads) {
-      if (profileExport)
+      if (profileExport || holdSaveDialog)
         await app.evaluate(() => {
           globalThis.benchmarkPngValidationMs = null
+          globalThis.benchmarkPngValidatedAt = null
         })
       const next = 2 + snipSamples.length + fullSamples.length
       await trigger()
@@ -270,6 +290,16 @@ try {
         nativeImage.createFromPath(globalThis.lastBenchmarkPngPath).getSize(),
       )
       assert.ok(size.width > 0 && size.height > 0)
+      if (holdSaveDialog) {
+        const confirmed = await app.evaluate(() => ({
+          duration: globalThis.benchmarkFileWrittenAt - globalThis.lastBenchmarkDialogAcceptedAt,
+          validatedBeforeConfirm:
+            globalThis.benchmarkPngValidatedAt !== null &&
+            globalThis.benchmarkPngValidatedAt <= globalThis.lastBenchmarkDialogAcceptedAt,
+        }))
+        assert.ok(confirmed.duration >= 0)
+        confirmationSamples.push(confirmed)
+      }
       if (staticExport) {
         const output = await app.evaluate(() => globalThis.lastBenchmarkPngPath)
         const contents = await readFile(output)
@@ -294,7 +324,7 @@ try {
   console.log(
     JSON.stringify({ root, startupMs: +startup.toFixed(1), captureMs: +capture.toFixed(1), live }),
   )
-  if (!hiddenExport && !staticExport) {
+  if (!hiddenExport && !staticExport && !holdSaveDialog) {
     console.log(
       JSON.stringify(report('4K source, 5% by 4% snip, 8 pen strokes', snipSamples.slice(1))),
     )
@@ -304,17 +334,33 @@ try {
       ),
     )
   }
-  const fullLabel = staticExport
-    ? '4K source, repeated frozen save, 8 pen strokes'
-    : hiddenExport
-      ? '4K source, full export, hidden editor'
-      : '4K source, full export, 8 pen strokes'
+  const fullLabel = holdSaveDialog
+    ? '4K source, full export, 200 ms simulated save picker'
+    : staticExport
+      ? '4K source, repeated frozen save, 8 pen strokes'
+      : hiddenExport
+        ? '4K source, full export, hidden editor'
+        : '4K source, full export, 8 pen strokes'
   if (staticExport)
     console.log(JSON.stringify(report('First frozen save', fullSamples.slice(0, 1))))
   console.log(JSON.stringify(report(fullLabel, fullSamples.slice(1))))
   console.log(
     JSON.stringify(reportPrompt(`${fullLabel}, time to save dialog request`, fullPrompts.slice(1))),
   )
+  if (holdSaveDialog) {
+    const samples = confirmationSamples.slice(1)
+    console.log(
+      JSON.stringify({
+        ...report(
+          '4K source, save confirmation to file write',
+          samples.map(({ duration }) => duration),
+        ),
+        validatedBeforeConfirm: samples.filter(
+          ({ validatedBeforeConfirm }) => validatedBeforeConfirm,
+        ).length,
+      }),
+    )
+  }
   if (profileExport) {
     for (const [workload, stages] of [
       ['snip', snipStages],

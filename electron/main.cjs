@@ -37,7 +37,7 @@ let sourceListGeneration = 0,
 const windowOfferMs = 10000
 let saveToken = 0,
   saveDialogOpen = false,
-  saveDestination = null
+  pendingSave = null
 const testing = process.argv.includes('--test')
 const { loadOrigin } = require('./runtime-config.cjs')
 const APP_ORIGIN = loadOrigin()
@@ -305,7 +305,10 @@ app.whenReady().then(async () => {
   })
   main.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   main.webContents.on('will-navigate', (e) => e.preventDefault())
-  main.once('closed', () => overlay?.destroy())
+  main.once('closed', () => {
+    pendingSave = null
+    overlay?.destroy()
+  })
   const handle = (name, fn) =>
     ipcMain.handle(name, (event, ...args) => {
       if (event.sender !== main.webContents || event.senderFrame !== main.webContents.mainFrame)
@@ -471,32 +474,57 @@ app.whenReady().then(async () => {
     }
     return null
   })
-  handle('choose-save-file', async () => {
-    if (saveDialogOpen) throw Error('The save dialog is already open.')
-    const token = ++saveToken
+  handle('begin-save', () => {
+    if (saveDialogOpen || pendingSave?.submitted) throw Error('A save is already in progress.')
+    const request = { token: ++saveToken, outcome: null, submitted: false }
+    pendingSave = request
     saveDialogOpen = true
-    saveDestination = null
-    try {
-      const result = await dialog.showSaveDialog(main, {
-        defaultPath: path.join(
-          app.getPath('pictures'),
-          `Live Canvas ${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
-        ),
-        filters: [{ name: 'PNG image', extensions: ['png'] }],
+    request.selection = Promise.resolve()
+      .then(() =>
+        dialog.showSaveDialog(main, {
+          defaultPath: path.join(
+            app.getPath('pictures'),
+            `Live Canvas ${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
+          ),
+          filters: [{ name: 'PNG image', extensions: ['png'] }],
+        }),
+      )
+      .then(
+        ({ canceled, filePath }) => ({ filePath: canceled ? null : filePath }),
+        (error) => ({ error }),
+      )
+      .then((outcome) => {
+        request.outcome = outcome
+        saveDialogOpen = false
+        return outcome
       })
-      if (token !== saveToken || result.canceled || !result.filePath) return null
-      saveDestination = { token, filePath: result.filePath }
-      return { token, name: path.basename(result.filePath) }
-    } finally {
-      saveDialogOpen = false
-    }
+    return request.token
   })
   handle('save-image', async (token, data) => {
-    if (!saveDestination || token !== saveDestination.token)
+    const request = pendingSave
+    if (!request || request.submitted || token !== request.token)
       throw Error('Choose a save location before saving the image.')
-    const { filePath } = saveDestination
-    saveDestination = null
-    if (data !== null) await fs.promises.writeFile(filePath, pngFrom(data))
+    request.submitted = true
+    try {
+      let png, validationError
+      // Validate the frame while the chooser is open. The file is touched only after approval.
+      if (data !== null && (!request.outcome || request.outcome.filePath)) {
+        try {
+          png = pngFrom(data)
+        } catch (error) {
+          validationError = error
+        }
+      }
+      const outcome = await request.selection
+      if (pendingSave !== request) return null
+      if (outcome.error) throw outcome.error
+      if (!outcome.filePath) return null
+      if (validationError) throw validationError
+      if (png) await fs.promises.writeFile(outcome.filePath, png)
+      return { name: path.basename(outcome.filePath) }
+    } finally {
+      if (pendingSave === request) pendingSave = null
+    }
   })
   const isCropSender = (e) =>
     cropDisplayId !== undefined &&
@@ -566,6 +594,7 @@ app.whenReady().then(async () => {
       editorCaptureReady = false
       clearWindowOffer()
       validatedPng = null
+      pendingSave = null
     }
   })
   main.webContents.on('render-process-gone', () => {
@@ -574,8 +603,7 @@ app.whenReady().then(async () => {
     clearWindowOffer()
     validatedPng = null
     captureGeneration++
-    saveToken++
-    saveDestination = null
+    pendingSave = null
     controlGeneration++
     controlledSource = null
     void input.release().catch(() => {})

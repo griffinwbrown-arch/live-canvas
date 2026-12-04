@@ -72,8 +72,10 @@ try {
       globalThis.validatedPngCount++
       return decode(...args)
     }
-    dialog.showSaveDialog = async () =>
-      globalThis.cancelSave ? { canceled: true } : { canceled: false, filePath }
+    dialog.showSaveDialog = async () => {
+      await globalThis.saveDialogGate
+      return globalThis.cancelSave ? { canceled: true } : { canceled: false, filePath }
+    }
     ipcMain.removeHandler('sources')
     const testSource = { id: 'screen:test', name: 'Reference window', displayId: '1' }
     const gate = new Promise((resolve) => {
@@ -309,8 +311,29 @@ try {
   const savedSnip = await fs.readFile(snipPath)
   await app.evaluate(() => {
     globalThis.cancelSave = true
+    globalThis.validationsBeforeCancel = globalThis.validatedPngCount
+    globalThis.saveDialogGate = new Promise((resolve) => {
+      globalThis.releaseSaveDialog = resolve
+    })
   })
   await page.locator('.save-button').click()
+  try {
+    assert.ok(
+      await app.evaluate(async () => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          if (globalThis.validatedPngCount > globalThis.validationsBeforeCancel) return true
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        return false
+      }),
+      'The PNG must be validated while the file chooser is still open',
+    )
+    assert.ok((await fs.readFile(snipPath)).equals(savedSnip), 'The file must await approval')
+  } finally {
+    await app.evaluate(() => {
+      globalThis.releaseSaveDialog()
+    })
+  }
   await page.getByRole('status').filter({ hasText: 'Save canceled' }).waitFor()
   assert.ok(
     (await fs.readFile(snipPath)).equals(savedSnip),

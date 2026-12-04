@@ -446,20 +446,22 @@ function App() {
     try {
       const desktop = window.desktop
       if (action === 'save' && desktop) {
-        // Open the picker while the renderer composes and encodes the frame selected at click time.
-        const [selection, png] = await Promise.allSettled([
-          desktop.chooseSaveFile(),
+        // Start the picker and compose the selected frame in parallel.
+        const [request, png] = await Promise.allSettled([
+          desktop.beginSave(),
           renderPng(rect).then((blob) => blob.arrayBuffer()),
         ])
-        if (selection.status === 'rejected') throw selection.reason
-        if (!selection.value) {
+        if (request.status === 'rejected') throw request.reason
+        const saved = await desktop.save(
+          request.value,
+          png.status === 'fulfilled' ? png.value : null,
+        )
+        if (!saved) {
           setStatus('Save canceled. Your canvas is unchanged.')
           return
         }
-        const { token, name } = selection.value
-        await desktop.save(token, png.status === 'fulfilled' ? png.value : null)
         if (png.status === 'rejected') throw png.reason
-        setStatus(`Saved ${name}`)
+        setStatus(`Saved ${saved.name}`)
         return
       }
       const blob = await renderPng(rect)
