@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Box, Editor, Tldraw, type TLShape, type TLTheme } from 'tldraw'
-import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite'
+import { getAssetUrlsByMetaUrl } from '@tldraw/assets/urls'
 import {
   FULL,
   canvasView,
@@ -38,7 +38,8 @@ type StillPng = {
   bounds: string
   blob: Blob
 }
-const assetUrls = getAssetUrlsByImport((url) => new URL(url, document.baseURI).href)
+// The helper already resolves absolute URLs, including Electron's live-canvas scheme.
+const assetUrls = getAssetUrlsByMetaUrl((url) => url)
 const readBlob = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {
     const r = new FileReader()

@@ -49,4 +49,4 @@ Packaging stages fresh renderer and Electron directories before building an inst
 
 Screen frames and annotation state are in memory. Preferences remember display/fullscreen choices. PNG files are saved only through the user's save action; clipboard copy is explicit. Sessions are not persisted.
 
-There is no app-owned upload, chat submission, or analytics backend. Dependency licensing behavior remains unchanged; see the tldraw documentation, especially for trial licenses. Fonts, icons, and translations are bundled.
+There is no app-owned upload, chat submission, or analytics backend. Dependency licensing behavior remains unchanged; see the tldraw documentation, especially for trial licenses. Fonts, icons, and translations ship with the renderer and their URLs resolve to the app's local origin.

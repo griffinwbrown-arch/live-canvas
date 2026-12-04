@@ -463,7 +463,24 @@ try {
   const pasted = page.locator('.picture img')
   await pasted.waitFor()
   assert.ok(await pasted.evaluate((image) => image.complete && image.naturalWidth > 0))
+  await bar.getByRole('button', { name: 'Text', exact: true }).click()
+  await page.mouse.click(550, 500)
+  const textInput = page.getByTestId('rich-text-area').locator('[contenteditable="true"]')
+  await textInput.fill('Local font sample')
+  await textInput.getByText('Local font sample', { exact: true }).waitFor()
+  await page.waitForFunction(() =>
+    performance.getEntriesByType('resource').some((entry) => {
+      const url = new URL(entry.name)
+      return (
+        url.origin === location.origin &&
+        /\/Shantell_Sans[^/]+\.woff2$/.test(url.pathname) &&
+        entry.responseStatus >= 200 &&
+        entry.responseStatus < 400
+      )
+    }),
+  )
   await bar.getByRole('button', { name: 'Pen', exact: true }).click()
+  await bar.getByRole('button', { name: 'Undo', exact: true }).click()
   await bar.getByRole('button', { name: 'Full screen', exact: true }).click()
   await page.waitForFunction(async () => (await window.desktop.windowState()).fullscreen)
   await bar.getByRole('button', { name: 'Exit full screen', exact: true }).click()
@@ -520,6 +537,7 @@ try {
       liveFreezeAndResume: true,
       frozenPictureExport: true,
       pastedPicture: true,
+      localTextFontLoaded: true,
       liveSnipWithInk: true,
       pinchZoom: true,
       cropZoomReset: true,

@@ -24,6 +24,7 @@ export default defineConfig(({ mode }) => {
       },
     ],
     base: './',
+    // Keep import.meta.url relative to the installed assets package in development.
     optimizeDeps: { exclude: ['@tldraw/assets'] },
     server: {
       host: '127.0.0.1',
