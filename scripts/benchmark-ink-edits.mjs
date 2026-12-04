@@ -14,6 +14,7 @@ process.chdir(root)
 const port = 18448
 let freehandLimit = 0
 let canReuseOffscreenPng = false
+let canReuseClipboardImage = false
 function timeStages(code, stages) {
   if (!profile) return code
   for (const [name, statement] of Object.entries(stages)) {
@@ -47,6 +48,7 @@ const server = await createServer({
         }
         if (!file.endsWith('/src/main.tsx')) return
         canReuseOffscreenPng = code.includes('cached.overlay === overlay')
+        canReuseClipboardImage = code.includes('await desktop.copy(revision)')
         const overlay = code
           .split('\n')
           .find(
@@ -63,6 +65,7 @@ const server = await createServer({
             'const cached = stillPng.current',
             'const cached = window.benchmarkFullInk ? undefined : stillPng.current',
           )
+          .replaceAll('await desktop.copy(', 'await window.benchmarkCopy(desktop.copy, ')
           .replace(
             'async function encodePng(output: HTMLCanvasElement) {',
             'async function encodePng(output: HTMLCanvasElement) { window.inkEditEncodes = (window.inkEditEncodes || 0) + 1;',
@@ -141,6 +144,10 @@ try {
         )
       const toImage = editor.toImage.bind(editor)
       const renders = (window.inkEditRenders = [])
+      window.benchmarkCopy = (send, data) => {
+        window.inkEditCopyBytes.push(typeof data === 'number' ? 0 : data.byteLength)
+        return send(data)
+      }
       editor.toImage = async (ids, options) => {
         const start = performance.now()
         const result = await toImage(ids, options)
@@ -164,6 +171,7 @@ try {
     const result = await page.evaluate(
       async ({ full, profile }) => {
         window.benchmarkFullInk = full
+        window.inkEditCopyBytes = []
         if (profile) window.inkEditPhases = []
         const renders = window.inkEditRenders
         const beforeEncodes = window.inkEditEncodes || 0
@@ -174,6 +182,7 @@ try {
           elapsedMs: performance.now() - start,
           renders: renders.slice(offset),
           encodes: (window.inkEditEncodes || 0) - beforeEncodes,
+          copyBytes: window.inkEditCopyBytes,
           phases: profile ? window.inkEditPhases : undefined,
         }
       },
@@ -262,6 +271,7 @@ try {
     }, i)
     const result = await copy()
     if (canReuseOffscreenPng && incremental) assert.equal(result.encodes, 0)
+    if (canReuseClipboardImage && incremental) assert.deepEqual(result.copyBytes, [0])
     assert.equal(
       await app.evaluate(() => {
         const bytes = (image) => (Buffer.isBuffer(image) ? image : image.toPNG())
@@ -271,6 +281,23 @@ try {
       'Offscreen ink must preserve the exact clipboard PNG',
     )
     offscreen.push(result)
+  }
+  if (canReuseClipboardImage && incremental) {
+    await page.evaluate(async () => {
+      const png = await new Promise((resolve) =>
+        document.createElement('canvas').toBlob(resolve, 'image/png'),
+      )
+      await window.desktop.copy(await png.arrayBuffer())
+    })
+    const retried = await copy()
+    assert.equal(retried.encodes, 0)
+    assert.equal(retried.copyBytes.length, 2)
+    assert.equal(retried.copyBytes[0], 0)
+    assert.ok(retried.copyBytes[1] > 0)
+    assert.ok(
+      await app.evaluate(() => globalThis.inkEditUnchangedPng.equals(globalThis.inkEditImage)),
+      'A stale copy revision must fall back to the original PNG bytes',
+    )
   }
   for (const edit of [
     'append',

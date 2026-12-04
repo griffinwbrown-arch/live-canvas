@@ -78,6 +78,7 @@ function App() {
   const exporting = useRef(false)
   const pngWorker = useRef<Worker | null>(null)
   const stillPng = useRef<StillPng | null>(null)
+  const copiedPngs = useRef(new WeakMap<Blob, number>())
   useEffect(() => {
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
     let worker: Worker
@@ -465,8 +466,13 @@ function App() {
       }
       const blob = await renderPng(rect)
       if (action === 'copy') {
-        if (desktop) await desktop.copy(await blob.arrayBuffer())
-        else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        if (desktop) {
+          const revision = copiedPngs.current.get(blob)
+          if (!revision || !(await desktop.copy(revision))) {
+            const written = await desktop.copy(await blob.arrayBuffer())
+            if (written) copiedPngs.current.set(blob, written)
+          }
+        } else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         setStatus('Copied picture + ink. Paste into your chat with Ctrl + V.')
       } else {
         const a = document.createElement('a')

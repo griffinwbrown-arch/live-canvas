@@ -249,6 +249,8 @@ async function resolveWindowSelection(id, generation) {
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 let validatedPng = null
 let pngValidationGeneration = 0
+let cachedClipboardImage = null
+let clipboardImageRevision = 0
 async function pngFrom(data, streamLargeRgb = false) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
@@ -463,16 +465,23 @@ app.whenReady().then(async () => {
   main.on('leave-full-screen', () => fullScreenChanged(false))
   handle('crop-screen', cropScreen)
   handle('copy-image', async (data) => {
+    // Only the most recent successful copy can be replayed without resending the PNG.
+    if (typeof data === 'number') {
+      if (data !== cachedClipboardImage?.revision) return 0
+      await clipboard.write([cachedClipboardImage.item])
+      return data
+    }
+
     const generation = pngValidationGeneration
     const png = await pngFrom(data, true)
     if (generation !== pngValidationGeneration || main.isDestroyed())
       throw Error('The canvas changed before copying.')
-    await clipboard.write([
-      new ClipboardItem({
-        'image/png': new Blob([png], { type: 'image/png' }),
-      }),
-    ])
-    return true
+    const item = new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })
+    await clipboard.write([item])
+    if (generation !== pngValidationGeneration) return 0
+    cachedClipboardImage =
+      png.length <= 8_000_000 ? { revision: ++clipboardImageRevision, item } : null
+    return cachedClipboardImage?.revision ?? 0
   })
   handle('clipboard-image', async () => {
     for (const item of await clipboard.read()) {
@@ -604,6 +613,7 @@ app.whenReady().then(async () => {
       clearWindowOffer()
       pngValidationGeneration++
       validatedPng = null
+      cachedClipboardImage = null
       pendingSave = null
     }
   })
@@ -613,6 +623,7 @@ app.whenReady().then(async () => {
     clearWindowOffer()
     pngValidationGeneration++
     validatedPng = null
+    cachedClipboardImage = null
     captureGeneration++
     pendingSave = null
     controlGeneration++

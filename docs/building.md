@@ -58,7 +58,7 @@ Run `node scripts/benchmark-window-capture.mjs` on Windows to compare native win
 
 Run `node scripts/benchmark-ink.mjs` to time small PNG snips from a synthetic board with 3,600 offscreen strokes and seven nearby annotations. The optional checkout path works here too. The runner reports repeated snips, ink lookup and rendering, and four distinct snips from an empty area. It compares the resulting pixels with exports that pass every shape to the SVG renderer. It checks mixed annotations, labeled frames, and changes to the video, ink, and crop. The PNGs go into `test-results`.
 
-Run `node scripts/benchmark-ink-edits.mjs . 2400 360` to time visible and offscreen edits on a board with 2,400 freehand strokes and 360 points per stroke. The runner compares visible edits pixel for pixel with the full exporter, checks the exact PNG bytes after offscreen edits, and counts PNG encodes. Set `$env:LIVE_CANVAS_PROFILE_INK_EDITS = '1'` to report stage timings.
+Run `node scripts/benchmark-ink-edits.mjs . 2400 360` to time visible and offscreen edits on a board with 2,400 freehand strokes and 360 points per stroke. The runner compares visible edits pixel for pixel with the full exporter, checks the exact PNG bytes after offscreen edits, and counts encodes and clipboard transfer bytes. Set `$env:LIVE_CANVAS_PROFILE_INK_EDITS = '1'` to report stage timings.
 
 Run `node scripts/benchmark-pointer.mjs` to time first-time and repeat pointer-control activation in five Electron launches. It selects a synthetic window and measures the renderer-to-helper request. The script accepts the optional checkout path and sends no mouse or keyboard events.
 
