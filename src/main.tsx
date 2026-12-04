@@ -16,6 +16,7 @@ import { PointerControl } from './PointerControl'
 import { useViewGestures } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
 import { encodeInWorker } from './encodePng'
+import { getInkExportIds } from './inkExport'
 const components = {
   Background: () => null,
   PageMenu: null,
@@ -393,14 +394,15 @@ function App() {
       ctx.restore()
     }
     const ed = editor.current!
-    const ids = [...ed.getCurrentPageShapeIds()]
+    const ink = pixelRect(rect ?? FULL, page.w, page.h)
+    const bounds = new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h)
+    const ids = getInkExportIds(ed, bounds)
     if (ids.length) {
-      const ink = pixelRect(rect ?? FULL, page.w, page.h)
       const result = await ed.toImage(ids, {
         format: 'svg',
         background: false,
         padding: 0,
-        bounds: new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h),
+        bounds,
         pixelRatio: 1,
         scale: 1,
       })
