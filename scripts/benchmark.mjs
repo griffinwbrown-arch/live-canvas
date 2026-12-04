@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict'
+import path from 'node:path'
+import { _electron as electron } from 'playwright'
+import { createServer } from 'vite'
+
+const root = path.resolve(process.argv[2] || '.')
+process.chdir(root)
+const port = 18437
+const server = await createServer({ root, server: { port } })
+await server.listen()
+const origin = `http://127.0.0.1:${port}`
+let app
+
+function report(workload, samples) {
+  const sorted = [...samples].sort((a, b) => a - b)
+  const median = sorted[Math.floor(sorted.length / 2)]
+  return { workload, medianMs: +median.toFixed(1), samplesMs: samples.map((n) => +n.toFixed(1)) }
+}
+
+try {
+  const start = performance.now()
+  app = await electron.launch({
+    args: ['.', '--test'],
+    cwd: root,
+    env: { ...process.env, LIVE_CANVAS_DEV: origin },
+  })
+  const page = await app.firstWindow()
+  await page.waitForSelector('.tl-canvas')
+  const startup = performance.now() - start
+  await app.evaluate(({ BrowserWindow, ipcMain }) => {
+    BrowserWindow.getAllWindows()[0].showInactive()
+    ipcMain.removeHandler('sources')
+    ipcMain.handle('sources', () => [{ id: 'screen:benchmark', name: 'Benchmark', thumbnail: '' }])
+    ipcMain.removeHandler('select-source')
+    ipcMain.handle('select-source', () => {})
+    let saveCount = 0
+    ipcMain.removeHandler('save-image')
+    ipcMain.handle('save-image', (_, data) => {
+      globalThis.lastBenchmarkPng = data
+      return `benchmark-${++saveCount}.png`
+    })
+  })
+  await page.evaluate(() => {
+    const stats = { framesCopied: 0, measurements: [], start: 0, video: null }
+    window.benchmark = stats
+    const drawImage = CanvasRenderingContext2D.prototype.drawImage
+    CanvasRenderingContext2D.prototype.drawImage = function (...args) {
+      if (args[0] instanceof HTMLVideoElement) {
+        stats.video = args[0]
+        stats.framesCopied++
+      }
+      return drawImage.apply(this, args)
+    }
+    document.addEventListener(
+      'pointerup',
+      (e) => {
+        if (e.target.closest('.selection-layer,.save-button,.source-grid'))
+          stats.start = performance.now()
+      },
+      true,
+    )
+    const announced = document.querySelector('[role="status"]')
+    let previous = ''
+    new MutationObserver(() => {
+      const text = announced.textContent
+      if (text === previous) return
+      previous = text
+      if (text.startsWith('Saved benchmark-') || text.startsWith('Live picture.'))
+        stats.measurements.push(performance.now() - stats.start)
+    }).observe(announced, { childList: true, characterData: true, subtree: true })
+
+    const source = document.createElement('canvas')
+    source.width = 3840
+    source.height = 2160
+    const ctx = source.getContext('2d', { alpha: false })
+    ctx.fillStyle = '#dde9ef'
+    ctx.fillRect(0, 0, source.width, source.height)
+    for (let row = 0; row < 36; row++) {
+      for (let col = 0; col < 8; col++) {
+        ctx.fillStyle = (row + col) % 2 ? '#24364b' : '#6e8595'
+        ctx.font = '28px sans-serif'
+        ctx.fillText(`${row + 1}  Reference window  ${col + 1}`, col * 480 + 16, row * 58 + 45)
+      }
+    }
+    const stream = source.captureStream(30)
+    let frame = 0
+    setInterval(() => {
+      ctx.fillStyle = `rgb(${frame++ % 255},90,135)`
+      ctx.fillRect(3400, 1930, 160, 90)
+    }, 1000 / 30)
+    navigator.mediaDevices.getDisplayMedia = async () => stream
+  })
+
+  const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
+  await bar.getByRole('button', { name: 'Source options' }).click()
+  await page.getByRole('button', { name: 'Choose screen or window' }).click()
+  await page.locator('.source-grid button').first().click()
+  await page.waitForFunction(() => window.benchmark.measurements.length === 1)
+  const capture = await page.evaluate(() => window.benchmark.measurements[0])
+  await page.waitForTimeout(1000)
+
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const tasks = async () =>
+    (await cdp.send('Performance.getMetrics')).metrics.find(
+      (entry) => entry.name === 'TaskDuration',
+    ).value
+  const live = []
+  for (let i = 0; i < 3; i++) {
+    const taskStart = await tasks()
+    const playback = await page.evaluate(async () => {
+      const stats = window.benchmark
+      const video = document.querySelector('.picture video') || stats.video
+      const copies = stats.framesCopied
+      const frames = video.getVideoPlaybackQuality().totalVideoFrames
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      return {
+        copiedFrames: stats.framesCopied - copies,
+        videoFrames: video.getVideoPlaybackQuality().totalVideoFrames - frames,
+      }
+    })
+    live.push({ ...playback, rendererTaskMs: +(((await tasks()) - taskStart) * 1000).toFixed(1) })
+  }
+  await cdp.detach()
+
+  const viewport = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
+  await bar.getByRole('button', { name: 'Pen', exact: true }).click()
+  for (let i = 0; i < 8; i++) {
+    await page.mouse.move(viewport.w * 0.25, viewport.h * (0.4 + i * 0.01))
+    await page.mouse.down()
+    await page.mouse.move(viewport.w * 0.65, viewport.h * (0.47 + i * 0.01), { steps: 8 })
+    await page.mouse.up()
+  }
+  await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 8)
+  const snipSamples = []
+  const fullSamples = []
+  for (let i = 0; i < 6; i++) {
+    for (const [samples, trigger] of [
+      [
+        snipSamples,
+        async () => {
+          await bar.getByRole('button', { name: 'Save options' }).click()
+          await page.getByRole('button', { name: 'Save snip' }).click()
+          await page.mouse.move(viewport.w * 0.43, viewport.h * 0.45)
+          await page.mouse.down()
+          await page.mouse.move(viewport.w * 0.48, viewport.h * 0.49)
+          await page.mouse.up()
+        },
+      ],
+      [fullSamples, () => page.locator('.save-button').click()],
+    ]) {
+      const next = 2 + snipSamples.length + fullSamples.length
+      await trigger()
+      await page.waitForFunction((count) => window.benchmark.measurements.length === count, next)
+      samples.push(await page.evaluate(() => window.benchmark.measurements.at(-1)))
+      const size = await app.evaluate(({ nativeImage }) =>
+        nativeImage.createFromDataURL(globalThis.lastBenchmarkPng).getSize(),
+      )
+      assert.ok(size.width > 0 && size.height > 0)
+    }
+  }
+
+  console.log(
+    JSON.stringify({ root, startupMs: +startup.toFixed(1), captureMs: +capture.toFixed(1), live }),
+  )
+  console.log(
+    JSON.stringify(report('4K source, 5% by 4% snip, 8 pen strokes', snipSamples.slice(1))),
+  )
+  console.log(JSON.stringify(report('4K source, full export, 8 pen strokes', fullSamples.slice(1))))
+} finally {
+  await app?.close()
+  await server.close()
+}

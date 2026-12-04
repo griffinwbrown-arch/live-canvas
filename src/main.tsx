@@ -276,29 +276,49 @@ function App() {
     setLabel('Whiteboard')
     setStatus('Blank canvas. Your existing ink is still here.')
   }
-  async function composite() {
-    // Snapshot the live frame before awaiting the ink export, so both exports use one background frame.
+  async function composite(rect?: CaptureRect) {
     const { picture, view } = state.current
-    const { page: b, source: c } = view
+    const { page, source } = view
+    const pageWidth = Math.max(1, Math.round(page.w))
+    const pageHeight = Math.max(1, Math.round(page.h))
+    const region = pixelRect(rect ?? FULL, pageWidth, pageHeight)
     const output = document.createElement('canvas')
-    output.width = Math.max(1, Math.round(b.w))
-    output.height = Math.max(1, Math.round(b.h))
+    output.width = Math.max(1, Math.round(region.w))
+    output.height = Math.max(1, Math.round(region.h))
     const ctx = output.getContext('2d')!
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, output.width, output.height)
-    if (picture && (!(picture instanceof HTMLVideoElement) || picture.readyState >= 2))
-      ctx.drawImage(picture, c.x, c.y, c.w, c.h, c.x - b.x, c.y - b.y, c.w, c.h)
+    // Sample the live picture before awaiting the ink. The final canvas clips both layers to the snip.
+    if (picture && (!(picture instanceof HTMLVideoElement) || picture.readyState >= 2)) {
+      ctx.save()
+      ctx.scale(output.width / region.w, output.height / region.h)
+      ctx.translate(-region.x, -region.y)
+      ctx.drawImage(
+        picture,
+        source.x,
+        source.y,
+        source.w,
+        source.h,
+        source.x - page.x,
+        source.y - page.y,
+        source.w,
+        source.h,
+      )
+      ctx.restore()
+    }
     const ed = editor.current!
     const ids = [...ed.getCurrentPageShapeIds()]
     if (ids.length) {
+      const ink = pixelRect(rect ?? FULL, page.w, page.h)
       const result = await ed.toImage(ids, {
-        format: 'png',
+        format: 'svg',
         background: false,
         padding: 0,
-        bounds: new Box(b.x, b.y, b.w, b.h),
+        bounds: new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h),
         pixelRatio: 1,
         scale: 1,
       })
+      // An SVG data URL keeps text rendered through foreignObject readable by Chromium's canvas.
       const image = await loadImage(await readBlob(result.blob))
       ctx.drawImage(image, 0, 0, output.width, output.height)
     }
@@ -307,15 +327,7 @@ function App() {
   async function exportImage(action: 'copy' | 'save', rect?: CaptureRect) {
     setBusy(true)
     try {
-      let output = await composite()
-      if (rect) {
-        const b = pixelRect(rect, output.width, output.height)
-        const c = document.createElement('canvas')
-        c.width = Math.max(1, Math.round(b.w))
-        c.height = Math.max(1, Math.round(b.h))
-        c.getContext('2d')!.drawImage(output, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height)
-        output = c
-      }
+      const output = await composite(rect)
       const data = output.toDataURL('image/png')
       if (action === 'copy') {
         if (window.desktop) await window.desktop.copy(data)

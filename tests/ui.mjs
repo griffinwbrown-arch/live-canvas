@@ -53,6 +53,11 @@ try {
       globalThis.copiedCanvas = data
       return true
     })
+    ipcMain.removeHandler('save-image')
+    ipcMain.handle('save-image', (_, data) => {
+      globalThis.savedCanvas = data
+      return 'snip.png'
+    })
     ipcMain.removeHandler('sources')
     ipcMain.handle('sources', () => [
       {
@@ -216,6 +221,27 @@ try {
   await page.mouse.up()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 1)
   await shot('ui-live')
+  await bar.getByRole('button', { name: 'Save options' }).click()
+  await page.getByRole('button', { name: 'Save snip' }).click()
+  await page.mouse.move(420, 385)
+  await page.mouse.down()
+  await page.mouse.move(620, 440)
+  await page.mouse.up()
+  await page.getByRole('status').filter({ hasText: 'Saved snip.png' }).waitFor()
+  const snip = await app.evaluate(({ nativeImage }) => {
+    const image = nativeImage.createFromDataURL(globalThis.savedCanvas)
+    const bitmap = image.getBitmap()
+    let inkPixels = 0
+    for (let i = 0; i < bitmap.length; i += 4) {
+      const [blue, green, red] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]]
+      if (blue > red + 70 && blue > green + 45) inkPixels++
+    }
+    return { ...image.getSize(), background: [...bitmap.subarray(0, 3)].reverse(), inkPixels }
+  })
+  assert.equal(snip.width, Math.round((200 * 900) / viewport.h))
+  assert.equal(snip.height, Math.round((55 * 900) / viewport.h))
+  assertPixel(snip.background, [228, 235, 243])
+  assert.ok(snip.inkPixels > 80, 'The PNG snip must retain ink through its selected region')
   await bar.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: 'Fit', exact: true }).click()
   await page.keyboard.press('Escape')
@@ -406,6 +432,7 @@ try {
       livePictureCrop: true,
       liveFreezeAndResume: true,
       frozenPictureExport: true,
+      liveSnipWithInk: true,
       pinchZoom: true,
       cropZoomReset: true,
       inkZoomAlignment: true,

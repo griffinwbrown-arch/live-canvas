@@ -33,3 +33,5 @@ pnpm demo:chrome      # refresh toolbar and attribution assets for the demos
 ```
 
 Run Electron integration suites sequentially; they share a separate test profile. CI checks formatting, types, unit tests, and the renderer build. Physical input devices and meeting-app compatibility need separate testing.
+
+Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K capture, five-second mirroring samples, and export with eight pen strokes. Pass the path to a separate checkout with its dependencies installed to run the same workload on a baseline. The export timing includes renderer work and Electron IPC. The benchmark replaces the file picker so that measurements exclude user interaction with it.
