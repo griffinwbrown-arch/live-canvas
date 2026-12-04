@@ -5,6 +5,7 @@ import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
 
 const root = path.resolve(process.argv[2] || '.')
+const profileExport = process.env.LIVE_CANVAS_PROFILE_EXPORT === '1'
 process.chdir(root)
 const outputDirectory = path.join(root, 'test-results')
 await mkdir(outputDirectory, { recursive: true })
@@ -31,19 +32,35 @@ try {
   const page = await app.firstWindow()
   await page.waitForSelector('.tl-canvas')
   const startup = performance.now() - start
-  await app.evaluate(({ BrowserWindow, dialog, ipcMain }, outputPath) => {
-    BrowserWindow.getAllWindows()[0].showInactive()
-    ipcMain.removeHandler('sources')
-    ipcMain.handle('sources', () => [{ id: 'screen:benchmark', name: 'Benchmark', thumbnail: '' }])
-    ipcMain.removeHandler('select-source')
-    ipcMain.handle('select-source', () => {})
-    let saveCount = 0
-    dialog.showSaveDialog = async () => {
-      globalThis.lastBenchmarkPngPath = `${outputPath}/benchmark-${++saveCount}.png`
-      return { canceled: false, filePath: globalThis.lastBenchmarkPngPath }
-    }
-  }, pngDirectory)
-  await page.evaluate(() => {
+  await app.evaluate(
+    ({ BrowserWindow, dialog, ipcMain, nativeImage }, { outputPath, profile }) => {
+      BrowserWindow.getAllWindows()[0].showInactive()
+      ipcMain.removeHandler('sources')
+      ipcMain.handle('sources', () => [
+        { id: 'screen:benchmark', name: 'Benchmark', thumbnail: '' },
+      ])
+      ipcMain.removeHandler('select-source')
+      ipcMain.handle('select-source', () => {})
+      if (profile) {
+        const createFromBuffer = nativeImage.createFromBuffer.bind(nativeImage)
+        nativeImage.createFromBuffer = (...args) => {
+          const start = performance.now()
+          try {
+            return createFromBuffer(...args)
+          } finally {
+            globalThis.benchmarkPngValidationMs = performance.now() - start
+          }
+        }
+      }
+      let saveCount = 0
+      dialog.showSaveDialog = async () => {
+        globalThis.lastBenchmarkPngPath = `${outputPath}/benchmark-${++saveCount}.png`
+        return { canceled: false, filePath: globalThis.lastBenchmarkPngPath }
+      }
+    },
+    { outputPath: pngDirectory, profile: profileExport },
+  )
+  await page.evaluate((profile) => {
     const stats = { framesCopied: 0, measurements: [], start: 0, video: null }
     window.benchmark = stats
     const drawImage = CanvasRenderingContext2D.prototype.drawImage
@@ -53,6 +70,21 @@ try {
         stats.framesCopied++
       }
       return drawImage.apply(this, args)
+    }
+    if (profile) {
+      const toBlob = HTMLCanvasElement.prototype.toBlob
+      HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+        const start = performance.now()
+        stats.composeMs = start - stats.start
+        return toBlob.call(
+          this,
+          (blob) => {
+            stats.encodeMs = performance.now() - start
+            callback(blob)
+          },
+          ...args,
+        )
+      }
     }
     document.addEventListener(
       'pointerup',
@@ -92,7 +124,7 @@ try {
       ctx.fillRect(3400, 1930, 160, 90)
     }, 1000 / 30)
     navigator.mediaDevices.getDisplayMedia = async () => stream
-  })
+  }, profileExport)
 
   const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
   await bar.getByRole('button', { name: 'Source options' }).click()
@@ -109,7 +141,7 @@ try {
       (entry) => entry.name === 'TaskDuration',
     ).value
   const live = []
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < (profileExport ? 0 : 3); i++) {
     const taskStart = await tasks()
     const playback = await page.evaluate(async () => {
       const stats = window.benchmark
@@ -137,6 +169,8 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 8)
   const snipSamples = []
   const fullSamples = []
+  const snipStages = []
+  const fullStages = []
   for (let i = 0; i < 6; i++) {
     for (const [samples, trigger] of [
       [
@@ -160,6 +194,15 @@ try {
         nativeImage.createFromPath(globalThis.lastBenchmarkPngPath).getSize(),
       )
       assert.ok(size.width > 0 && size.height > 0)
+      if (profileExport) {
+        const { composeMs, encodeMs } = await page.evaluate(() => ({
+          composeMs: window.benchmark.composeMs,
+          encodeMs: window.benchmark.encodeMs,
+        }))
+        const validateMs = await app.evaluate(() => globalThis.benchmarkPngValidationMs)
+        const stages = samples === snipSamples ? snipStages : fullStages
+        stages.push({ composeMs, encodeMs, validateMs })
+      }
     }
   }
 
@@ -170,6 +213,20 @@ try {
     JSON.stringify(report('4K source, 5% by 4% snip, 8 pen strokes', snipSamples.slice(1))),
   )
   console.log(JSON.stringify(report('4K source, full export, 8 pen strokes', fullSamples.slice(1))))
+  if (profileExport) {
+    for (const [workload, stages] of [
+      ['snip', snipStages],
+      ['full export', fullStages],
+    ]) {
+      for (const stage of ['composeMs', 'encodeMs', 'validateMs']) {
+        const samples = stages
+          .slice(1)
+          .map((sample) => sample[stage])
+          .filter(Number.isFinite)
+        if (samples.length) console.log(JSON.stringify(report(`${workload} ${stage}`, samples)))
+      }
+    }
+  }
 } finally {
   await app?.close()
   await server.close()

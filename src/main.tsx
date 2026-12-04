@@ -285,7 +285,7 @@ function App() {
     const output = document.createElement('canvas')
     output.width = Math.max(1, Math.round(region.w))
     output.height = Math.max(1, Math.round(region.h))
-    const ctx = output.getContext('2d')!
+    const ctx = output.getContext('2d', { alpha: false })!
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, output.width, output.height)
     // Sample the live picture before awaiting the ink. The final canvas clips both layers to the snip.
