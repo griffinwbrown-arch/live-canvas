@@ -1,6 +1,7 @@
 type CaptureRect = { x: number; y: number; w: number; h: number }
 type LiveCaptureSelection = { sourceId: string; crop: CaptureRect; reuseStream: boolean }
-type CaptureSelection = LiveCaptureSelection | { still: ArrayBuffer }
+type FrozenRegionImage = ArrayBuffer | [Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>]
+type CaptureSelection = LiveCaptureSelection | { still: FrozenRegionImage }
 type Source = { id: string; name: string; displayId: string; thumbnail?: string; offer?: number }
 interface Window {
   desktop?: {

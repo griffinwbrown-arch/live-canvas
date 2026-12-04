@@ -14,7 +14,7 @@ type StartupCapture = {
 }
 
 let pending: StartupCapture | null = null
-let pendingStill: ArrayBuffer | null = null
+let pendingStill: FrozenRegionImage | null = null
 let error: Error | null = null
 let disconnect: (() => void) | undefined
 let removePreview: (() => void) | undefined

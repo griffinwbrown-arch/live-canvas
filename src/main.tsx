@@ -95,8 +95,10 @@ const loadImage = (src: string) =>
     i.onerror = reject
     i.src = src
   })
-async function readStillImage(data: ArrayBuffer) {
-  const url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
+async function readStillImage(data: FrozenRegionImage) {
+  const bitmap = Array.isArray(data)
+  const blob = new Blob(bitmap ? data : [data], { type: bitmap ? 'image/bmp' : 'image/png' })
+  const url = URL.createObjectURL(blob)
   return loadImage(url).finally(() => URL.revokeObjectURL(url))
 }
 function App() {
@@ -290,7 +292,7 @@ function App() {
     setCrop({ ...FULL })
     setMode(mode)
   }
-  async function receiveFrozenRegion(data: ArrayBuffer) {
+  async function receiveFrozenRegion(data: FrozenRegionImage) {
     const attempt = ++sourceAttempt.current
     setBusy(true)
     try {

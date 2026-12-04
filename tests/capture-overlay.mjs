@@ -179,6 +179,7 @@ try {
   })
   assert.ok(Math.abs(still.width - 320) <= 1 && Math.abs(still.height - 240) <= 1)
   assert.deepEqual(still.pixel, [16, 40, 64, 255])
+  assert.equal(await page.evaluate(() => window.lastCapture.still instanceof ArrayBuffer), true)
   assert.equal(await page.evaluate(() => window.displayRequests), 2)
   assert.equal(
     await app.evaluate(
@@ -187,6 +188,34 @@ try {
     1,
     'The picker and the frozen crop must share the same screenshot',
   )
+  // A larger selection crosses both the plain and detailed rows of the screenshot.
+  const previousStill = await page.locator('.picture img').elementHandle()
+  await page.evaluate(() => window.desktop.snipScreen())
+  await waitForPicker(true)
+  await crop.locator('#picture').evaluate((image) => image.decode())
+  await crop.evaluate(() => window.crop.commit({ x: 0.25, y: 0.5, w: 0.5, h: 0.46875 }))
+  await page.waitForFunction((image) => !image.isConnected, previousStill)
+  const detailed = await page.locator('.picture img').evaluate((image) => {
+    const check = document.createElement('canvas')
+    check.width = 2
+    check.height = 2
+    const context = check.getContext('2d')
+    context.drawImage(image, 0, 0, 2, 1, 0, 0, 2, 1)
+    context.drawImage(image, 0, 449, 2, 1, 0, 1, 2, 1)
+    return {
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      pixels: [...context.getImageData(0, 0, 2, 2).data],
+      bitmap: Array.isArray(window.lastCapture.still),
+    }
+  })
+  assert.deepEqual(detailed, {
+    width: 640,
+    height: 450,
+    pixels: [16, 40, 64, 255, 16, 40, 64, 255, 212, 20, 120, 255, 16, 40, 64, 255],
+    bitmap: process.platform === 'win32',
+  })
+  assert.equal(await page.evaluate(() => window.displayRequests), 2)
   console.log(
     JSON.stringify({
       passed: true,
@@ -198,6 +227,7 @@ try {
       invalidatedMonitorLookup: true,
       reusedLiveStream: true,
       frozenRegionUsesOneScreenshot: true,
+      detailedFrozenRegion: true,
     }),
   )
 } catch (error) {

@@ -175,11 +175,11 @@ function hasFineDetail(pixels, width) {
   }
   return detailed * 6 > samples
 }
-function bitmapPreview(picture) {
+function bitmapImage(picture, minArea) {
   if (process.platform !== 'win32') return null
   const { width, height } = picture.getSize(1)
   const area = width * height
-  if (area < 1_000_000 || area > 8_500_000) return null
+  if (area < minArea || area > 8_500_000) return null
   let pixels
   try {
     pixels = picture.toBitmap()
@@ -223,7 +223,7 @@ async function cropScreen(usePointer = false, freeze = false) {
     frozenCropImage = picture
     overlay.webContents.send(
       'crop-picture',
-      picture ? (bitmapPreview(picture) ?? picture.toDataURL()) : null,
+      picture ? (bitmapImage(picture, 1_000_000) ?? picture.toDataURL()) : null,
     )
     overlay.show()
   } catch (error) {
@@ -244,7 +244,10 @@ function cropFrozenImage(picture, rect) {
   const y = Math.min(height - 1, Math.round(rect.y * height))
   const right = Math.min(width, Math.max(x + 1, Math.round((rect.x + rect.w) * width)))
   const bottom = Math.min(height, Math.max(y + 1, Math.round((rect.y + rect.h) * height)))
-  const png = picture.crop({ x, y, width: right - x, height: bottom - y }).toPNG()
+  const crop = picture.crop({ x, y, width: right - x, height: bottom - y })
+  const bitmap = bitmapImage(crop, 250_000)
+  if (bitmap) return bitmap
+  const png = crop.toPNG()
   return png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)
 }
 function focusEditor() {
