@@ -18,6 +18,7 @@ const { pathToFileURL } = require('node:url')
 const path = require('node:path')
 const fs = require('node:fs')
 const { InputBridge } = require('./input.cjs')
+const { validateCanvasPng } = require('./png-validation.cjs')
 const input = new InputBridge()
 let controlledSource = null,
   selectedSource = null,
@@ -246,14 +247,17 @@ async function resolveWindowSelection(id, generation) {
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 let validatedPng = null
-function pngFrom(data) {
+let pngValidationGeneration = 0
+async function pngFrom(data, streamLargeRgb = false) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
   const png = Buffer.from(data)
   if (!png.subarray(0, pngSignature.length).equals(pngSignature)) throw Error('Invalid PNG image.')
   if (!validatedPng?.equals(png)) {
-    if (nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
-    validatedPng = png.length <= 8_000_000 ? png : null
+    const generation = pngValidationGeneration
+    const streamed = streamLargeRgb && (await validateCanvasPng(png))
+    if (!streamed && nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
+    if (generation === pngValidationGeneration) validatedPng = png.length <= 8_000_000 ? png : null
   }
   return png
 }
@@ -458,9 +462,13 @@ app.whenReady().then(async () => {
   main.on('leave-full-screen', () => fullScreenChanged(false))
   handle('crop-screen', cropScreen)
   handle('copy-image', async (data) => {
+    const generation = pngValidationGeneration
+    const png = await pngFrom(data, true)
+    if (generation !== pngValidationGeneration || main.isDestroyed())
+      throw Error('The canvas changed before copying.')
     await clipboard.write([
       new ClipboardItem({
-        'image/png': new Blob([pngFrom(data)], { type: 'image/png' }),
+        'image/png': new Blob([png], { type: 'image/png' }),
       }),
     ])
     return true
@@ -510,7 +518,7 @@ app.whenReady().then(async () => {
       // Validate the frame while the chooser is open. The file is touched only after approval.
       if (data !== null && (!request.outcome || request.outcome.filePath)) {
         try {
-          png = pngFrom(data)
+          png = await pngFrom(data)
         } catch (error) {
           validationError = error
         }
@@ -593,6 +601,7 @@ app.whenReady().then(async () => {
     if (isMainFrame && !isSameDocument) {
       editorCaptureReady = false
       clearWindowOffer()
+      pngValidationGeneration++
       validatedPng = null
       pendingSave = null
     }
@@ -601,6 +610,7 @@ app.whenReady().then(async () => {
     editorCaptureReady = false
     pendingCrop = null
     clearWindowOffer()
+    pngValidationGeneration++
     validatedPng = null
     captureGeneration++
     pendingSave = null
