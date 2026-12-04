@@ -244,6 +244,7 @@ try {
   assertPixel(await displayedPixel(150, 450), oldColor)
   await bar.getByRole('button', { name: 'Freeze', exact: true }).click()
   await bar.getByRole('button', { name: 'Resume', exact: true }).waitFor()
+  assert.ok(await video.evaluate((element) => element.paused && element.srcObject.active))
   await page.evaluate(() => {
     window.recoloredTestSource = true
   })
@@ -269,6 +270,7 @@ try {
   assert.equal(await page.evaluate(() => window.pngWorkerJobs), frozenEncodes + 1)
   await page.getByRole('button', { name: 'Reset view zoom', exact: true }).click()
   await bar.getByRole('button', { name: 'Resume', exact: true }).click()
+  await page.locator('.mode-button.live').waitFor()
   await video.evaluate(
     (element) => new Promise((resolve) => element.requestVideoFrameCallback(resolve)),
   )
@@ -476,6 +478,15 @@ try {
   )
   await bar.getByRole('button', { name: 'Freeze', exact: true }).click()
   assert.equal(await page.locator('.pointer-control').count(), 0)
+  const frozenFrame = await page.locator('.picture canvas').elementHandle()
+  await video.evaluate((element) => {
+    const [track] = element.srcObject.getVideoTracks()
+    track.stop()
+    track.dispatchEvent(new Event('ended'))
+  })
+  await page.getByRole('status').filter({ hasText: 'Screen sharing ended.' }).waitFor()
+  assert.ok(await frozenFrame.evaluate((frame) => frame.isConnected))
+  assert.ok(await bar.getByRole('button', { name: 'Resume', exact: true }).isDisabled())
   await bar.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: 'Paste screenshot' }).click()
   await page.getByRole('status').filter({ hasText: 'Screenshot ready' }).waitFor()

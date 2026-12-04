@@ -96,6 +96,7 @@ try {
   const firstVideo = await page.locator('.picture video').elementHandle()
   assert.ok(firstVideo)
   await page.getByRole('button', { name: 'Freeze', exact: true }).click()
+  assert.ok(await firstVideo.evaluate((video) => video.paused && video.srcObject.active))
   await page.evaluate(() => window.desktop.cropScreen())
   await waitForPicker(true)
   await crop.mouse.move(size.w * 0.3, size.h * 0.2)
@@ -104,7 +105,7 @@ try {
   await crop.mouse.up()
   await page.waitForFunction(() => window.lastCapture.crop.x > 0.29)
   await page.locator('.mode-button.live').waitFor()
-  assert.ok(await firstVideo.evaluate((video) => video.isConnected))
+  assert.ok(await firstVideo.evaluate((video) => video.isConnected && !video.paused))
   assert.equal(await page.evaluate(() => window.displayRequests), 1)
   await app.evaluate(({ screen }) => {
     screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['bounds'])

@@ -246,11 +246,14 @@ function App() {
         capture &&
         capture.sourceId === id &&
         capture.stream.active &&
-        !capture.video.paused &&
         capture.video.videoWidth
       ) {
-        showCapture(capture.video, nextCrop)
-        return
+        if (capture.video.paused || state.current.mode === 'frozen') await capture.video.play()
+        if (attempt !== sourceAttempt.current || activeCapture.current !== capture) return
+        if (capture.stream.active) {
+          showCapture(capture.video, nextCrop)
+          return
+        }
       }
       next = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 30 } },
@@ -298,15 +301,30 @@ function App() {
     )
     setStill(c)
   }
-  function toggleFreeze() {
+  async function toggleFreeze() {
     if (mode === 'live' && video) {
       freezeFrame(video)
+      // Keep the stream available for Resume while the still owns the visible frame.
+      video.pause()
       setMode('frozen')
       setStatus('Frozen. Your source can keep changing while you draw.')
-    } else if (activeCapture.current?.stream.active) {
+      return
+    }
+    const capture = activeCapture.current
+    if (mode !== 'frozen' || !capture?.stream.active) return
+    try {
+      await capture.video.play()
+      if (
+        activeCapture.current !== capture ||
+        !capture.stream.active ||
+        state.current.mode !== 'frozen'
+      )
+        return
       setStill(null)
       setMode('live')
       setStatus('Live picture resumed. Ink stays in place.')
+    } catch (error) {
+      if (activeCapture.current === capture && capture.stream.active) fail(error)
     }
   }
   function closeSourcePicker() {
@@ -637,7 +655,7 @@ function App() {
               }}
               resetCrop={() => setCrop({ ...FULL })}
               setFit={setFit}
-              freeze={toggleFreeze}
+              freeze={() => void toggleFreeze()}
               copy={() => void exportImage('copy')}
               save={() => void exportImage('save')}
               snip={() => {
