@@ -396,6 +396,25 @@ try {
   await page.keyboard.up('Control')
   await page.waitForTimeout(100)
   assert.equal(await zoom(), 100, 'Ctrl+wheel zooms the picture')
+  const zoomAtPenDown = await page.locator('.stage').evaluate((stage) => {
+    const bounds = stage.getBoundingClientRect()
+    const point = {
+      clientX: bounds.left + bounds.width / 2,
+      clientY: bounds.top + bounds.height / 2,
+      bubbles: true,
+      cancelable: true,
+    }
+    stage.dispatchEvent(new WheelEvent('wheel', { ...point, ctrlKey: true, deltaY: -40 }))
+    stage.dispatchEvent(
+      new PointerEvent('pointerdown', { ...point, pointerId: 44, pointerType: 'pen' }),
+    )
+    const readout = Number.parseInt(stage.querySelector('.zoom-reset').textContent, 10)
+    stage.dispatchEvent(
+      new PointerEvent('pointerup', { ...point, pointerId: 44, pointerType: 'pen' }),
+    )
+    return readout
+  })
+  assert.ok(zoomAtPenDown > 100, 'Pending zoom must be visible when a pen stroke begins')
   await bar.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: 'Reset crop', exact: true }).click()
   await cdp.detach()
@@ -540,6 +559,7 @@ try {
       localTextFontLoaded: true,
       liveSnipWithInk: true,
       pinchZoom: true,
+      zoomCommittedBeforePen: true,
       cropZoomReset: true,
       inkZoomAlignment: true,
       annotationInputIsolated: true,

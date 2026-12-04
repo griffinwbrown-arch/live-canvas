@@ -27,6 +27,8 @@ The renderer transfers the composited bitmap to a dedicated PNG worker. On deskt
 
 `src/useViewGestures.ts` reserves touch for view navigation. Pen/mouse input remains available to tldraw or explicit source control. UI controls are excluded from gestures.
 
+Navigation applies gesture samples in order and batches camera updates by animation frame. Starting a pen or mouse action commits any pending view first so hit testing and the live picture share the same coordinates.
+
 ## Native boundaries
 
 `electron/main.cjs` owns screen selection, capture permissions, window controls, and clipboard/file operations. The renderer is sandboxed with Node integration disabled and context isolation enabled. IPC is exposed through a narrow preload interface; privileged handlers verify the main frame. New windows and renderer navigation are blocked.

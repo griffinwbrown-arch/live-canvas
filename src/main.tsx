@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Box, Editor, Tldraw, type TLShape, type TLTheme } from 'tldraw'
 import { getAssetUrlsByMetaUrl } from '@tldraw/assets/urls'
@@ -13,7 +13,7 @@ import {
 import 'tldraw/tldraw.css'
 import './style.css'
 import { PointerControl } from './PointerControl'
-import { useViewGestures } from './useViewGestures'
+import { useViewGestures, type ViewStep } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
 import { encodeInWorker } from './encodePng'
 import { renderExportInk } from './inkExport'
@@ -124,20 +124,26 @@ function App() {
   }, [picture])
   const state = useRef({ mode, crop, size, view, picture })
   state.current = { mode, crop, size, view, picture }
-  const navigate = (
-    scale: number,
-    from?: { x: number; y: number },
-    to?: { x: number; y: number },
-  ) => {
+  const navigate = (steps: ViewStep[]) => {
     const s = state.current
-    const next = navigateView(s.view, s.size.w, s.size.h, area.width, area.height, scale, from, to)
-    state.current = {
-      ...s,
-      view: canvasView(s.size.w, s.size.h, s.crop, area.width, area.height, fit, next),
+    const width = Math.max(1, area.width)
+    const height = Math.max(1, area.height)
+    let view = s.view
+    let next = null
+    for (const { scale, from, to } of steps) {
+      next = navigateView(view, s.size.w, s.size.h, width, height, scale, from, to)
+      view = canvasView(s.size.w, s.size.h, s.crop, width, height, fit, next)
     }
+    state.current = { ...s, view }
     setNavigation(next)
   }
-  useViewGestures(stage, mode !== 'blank' && !selecting && !pickerOpen && !busy, navigate)
+  const viewBasis = useMemo(() => ({ area, crop, size, fit }), [area, crop, size, fit])
+  useViewGestures(
+    stage,
+    mode !== 'blank' && !selecting && !pickerOpen && !busy,
+    viewBasis,
+    navigate,
+  )
   const sourceDialog = useRef<HTMLElement>(null)
   useEffect(() => {
     if (!status) return
@@ -198,11 +204,14 @@ function App() {
     if (stage.current) observer.observe(stage.current)
     return () => observer.disconnect()
   }, [])
+  const minZoom = Math.min(0.125, view.zoom)
+  const maxZoom = Math.max(8, view.zoom)
   useLayoutEffect(() => {
-    const z = view.zoom
-    editor.current?.setCameraOptions({ zoomSteps: [Math.min(0.125, z), Math.max(8, z)] })
+    editor.current?.setCameraOptions({ zoomSteps: [minZoom, maxZoom] })
+  }, [minZoom, maxZoom, ready])
+  useLayoutEffect(() => {
     editor.current?.setCamera(
-      { x: -view.page.x, y: -view.page.y, z },
+      { x: -view.page.x, y: -view.page.y, z: view.zoom },
       { force: true, immediate: true },
     )
   }, [view.page.x, view.page.y, view.zoom, ready])
@@ -655,7 +664,7 @@ function App() {
                 aria-label="Zoom out"
                 title="Zoom out"
                 disabled={busy}
-                onClick={() => navigate(1 / 1.25)}
+                onClick={() => navigate([{ scale: 1 / 1.25 }])}
               >
                 -
               </button>
@@ -675,7 +684,7 @@ function App() {
                 aria-label="Zoom in"
                 title="Zoom in"
                 disabled={busy}
-                onClick={() => navigate(1.25)}
+                onClick={() => navigate([{ scale: 1.25 }])}
               >
                 +
               </button>
