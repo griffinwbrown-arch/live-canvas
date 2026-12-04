@@ -11,6 +11,7 @@ import {
   getFreehandShapes,
   readFreehandSvg,
   updateFreehandSvg,
+  type FreehandShape,
   type FreehandSvg,
 } from './freehandSvg'
 
@@ -41,6 +42,7 @@ type InkImage = {
   bounds: string
   fonts: [FontFace, FontFace['status']][]
   image: HTMLImageElement
+  visibleInk: FreehandShape[] | null
   freehandSvg: FreehandSvg | null
 }
 const previousInk = new WeakMap<Editor, InkImage>()
@@ -159,6 +161,17 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
   previousInk.delete(editor)
   const ids = getInkExportIds(editor, bounds)
   if (!ids.length) return null
+  const visibleInk = getFreehandShapes(editor, ids)
+  const lastVisibleInk = reusable ? cached.visibleInk : null
+  if (
+    lastVisibleInk &&
+    visibleInk &&
+    lastVisibleInk.length === visibleInk.length &&
+    visibleInk.every((shape, index) => lastVisibleInk[index] === shape)
+  ) {
+    previousInk.set(editor, { ...cached!, shapes })
+    return cached!.image
+  }
   // The SVG exporter registers temporary fonts while rendering. Match the editor's font set at entry.
   const fontStates: InkImage['fonts'] = Array.from(fonts, (font) => [font, font.status])
   const render = async (ids: TLShapeId[]) =>
@@ -172,20 +185,22 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
         scale: 1,
       })
     ).blob
-  const freehand = ids.length >= 24 ? getFreehandShapes(editor, ids) : null
+  const freehand = ids.length >= 24 ? visibleInk : null
   const update =
     reusable && cached.freehandSvg && freehand
       ? await updateFreehandSvg(cached.freehandSvg, freehand, render)
       : null
-  const blob = update ? update.blob : await render(ids)
-  const image = blob ? await loadSvg(blob) : cached!.image
-  const svgLimit = freehand ? 2_000_000 : 1_000_000
+  const blob = update?.blob ?? (await render(ids))
+  const image = await loadSvg(blob)
+  // A single cached freehand board can have thousands of long pressure paths.
+  const svgLimit = freehand ? 6_000_000 : 1_000_000
+  const fitsRasterBudget = image.naturalWidth * image.naturalHeight <= 8_500_000
   let freehandSvg = update?.svg ?? null
-  if (!update && freehand && blob && blob.size <= svgLimit)
+  if (!update && freehand && blob.size <= svgLimit && fitsRasterBudget)
     freehandSvg = await readFreehandSvg(blob, freehand)
   if (
-    (blob?.size ?? 0) <= svgLimit &&
-    image.naturalWidth * image.naturalHeight <= 8_500_000 &&
+    blob.size <= svgLimit &&
+    fitsRasterBudget &&
     editor.getCurrentPageId() === page &&
     shapeHistory.get() === shapes &&
     bindingHistory.get() === bindings &&
@@ -203,6 +218,7 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
       bounds: key,
       fonts: fontStates,
       image,
+      visibleInk,
       freehandSvg,
     })
   return image

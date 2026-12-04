@@ -36,7 +36,7 @@ const server = await createServer({
         if (!file.endsWith('/src/main.tsx')) return
         assert.ok(code.includes('editor.current = ed'))
         const filteredIds = 'const ids = getInkExportIds(ed, bounds)'
-        checksReuse = code.includes('await renderExportInk(')
+        checksReuse = code.includes('renderExportInk(')
         checksFiltering = checksReuse || code.includes(filteredIds)
         return (
           "import { Box as InkBox, b64Vecs, createShapeId, toRichText } from 'tldraw'\n" +

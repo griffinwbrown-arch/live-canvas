@@ -46,6 +46,8 @@ Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, an
 
 Set `$env:LIVE_CANVAS_STATIC_EXPORT = '1'` to measure the first and next five PNG saves of the same frozen frame. The benchmark checks exact PNG bytes across saves and counts repeated encoding and validation when profiling is also enabled.
 
+Set `$env:LIVE_CANVAS_OFFSCREEN_EXPORT = '1'` to add a pen stroke outside the export bounds before each repeat save of a frozen 4K source.
+
 Set `$env:LIVE_CANVAS_HIDDEN_EXPORT = '1'` to run three full PNG saves while the native editor window is hidden. The benchmark reports the time to request the save dialog and the time through the disk write separately. Save-dialog estimates below 2 ms fall within the resolution of the cross-process clock measurement.
 
 Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility, screenshot paste time, and when the first source becomes selectable in a 24-window chooser. The optional checkout path works the same way. The script supplies a generated 4K thumbnail to region pickers that request one, dismisses the picker without starting a stream, and stubs the clipboard and source list with synthetic fixtures.
@@ -55,6 +57,8 @@ Run `node scripts/benchmark-capture.mjs` on Windows to compare native region cap
 Run `node scripts/benchmark-window-capture.mjs` on Windows to compare native window switching, with the same optional checkout path. It alternates two generated windows, checks the captured color, and measures time from clicking a source to requesting the stream and getting its first playable frame. It also checks how the chooser handles a replaced list and windows that were renamed or closed. It saves no capture frames.
 
 Run `node scripts/benchmark-ink.mjs` to time small PNG snips from a synthetic board with 3,600 offscreen strokes and seven nearby annotations. The optional checkout path works here too. The runner reports repeated snips, ink lookup and rendering, and four distinct snips from an empty area. It compares the resulting pixels with exports that pass every shape to the SVG renderer. It checks mixed annotations, labeled frames, and changes to the video, ink, and crop. The PNGs go into `test-results`.
+
+Run `node scripts/benchmark-ink-edits.mjs . 2400 360` to time visible and offscreen edits on a board with 2,400 freehand strokes and 360 points per stroke. The runner compares visible edits pixel for pixel with the full exporter, checks the exact PNG bytes after offscreen edits, and counts PNG encodes. Set `$env:LIVE_CANVAS_PROFILE_INK_EDITS = '1'` to report stage timings.
 
 Run `node scripts/benchmark-pointer.mjs` to time first-time and repeat pointer-control activation in five Electron launches. It selects a synthetic window and measures the renderer-to-helper request. The script accepts the optional checkout path and sends no mouse or keyboard events.
 

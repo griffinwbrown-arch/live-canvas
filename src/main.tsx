@@ -31,6 +31,7 @@ type StillPng = {
   dark: boolean
   bounds: string
   blob: Blob
+  overlay: HTMLImageElement | null
 }
 // The helper already resolves absolute URLs, including Electron's live-canvas scheme.
 const assetUrls = getAssetUrlsByMetaUrl((url) => url)
@@ -395,8 +396,16 @@ function App() {
     setLabel('Whiteboard')
     setStatus('Blank canvas. Your existing ink is still here.')
   }
-  async function composite(rect?: CaptureRect) {
-    const { picture, view } = state.current
+  function inkForView(view: ReturnType<typeof canvasView>, rect?: CaptureRect) {
+    const { page } = view
+    const ink = pixelRect(rect ?? FULL, page.w, page.h)
+    return renderExportInk(editor.current!, new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h))
+  }
+  async function composite(
+    { picture, view }: typeof state.current,
+    rect?: CaptureRect,
+    preparedInk?: HTMLImageElement | null,
+  ) {
     const { page, source } = view
     const pageWidth = Math.max(1, Math.round(page.w))
     const pageHeight = Math.max(1, Math.round(page.h))
@@ -425,9 +434,7 @@ function App() {
       )
       ctx.restore()
     }
-    const ink = pixelRect(rect ?? FULL, page.w, page.h)
-    const bounds = new Box(page.x + ink.x, page.y + ink.y, ink.w, ink.h)
-    const overlay = await renderExportInk(editor.current!, bounds)
+    const overlay = preparedInk === undefined ? await inkForView(view, rect) : preparedInk
     if (overlay) ctx.drawImage(overlay, 0, 0, output.width, output.height)
     return output
   }
@@ -478,9 +485,10 @@ function App() {
     }
   }
   async function renderPng(rect?: CaptureRect) {
-    const { mode, picture, view } = state.current
+    const frame = state.current
+    const { mode, picture, view } = frame
     if (mode === 'live' || picture instanceof HTMLVideoElement)
-      return encodePng(await composite(rect))
+      return encodePng(await composite(frame, rect))
 
     const ed = editor.current!
     const shapes = ed.getCurrentPageShapes()
@@ -489,17 +497,20 @@ function App() {
     const { page, source } = view
     const bounds = JSON.stringify([page, source, rect ?? FULL])
     const cached = stillPng.current
-    if (
+    const sameFrame =
       cached?.picture === picture &&
-      cached.shapes === shapes &&
       cached.theme === theme &&
       cached.dark === dark &&
       cached.bounds === bounds
-    )
-      return cached.blob
+    if (sameFrame && cached.shapes === shapes) return cached.blob
 
     stillPng.current = null
-    const blob = await encodePng(await composite(rect))
+    const overlay = await inkForView(view, rect)
+    // Reuse the encoded image when changes outside the export leave its ink layer intact.
+    const blob =
+      sameFrame && cached.overlay === overlay
+        ? cached.blob
+        : await encodePng(await composite(frame, rect, overlay))
     // Freehand ink uses no fonts, external assets, or bindings that can change independently.
     if (
       blob.size <= 8_000_000 &&
@@ -509,7 +520,7 @@ function App() {
       ed.user.getIsDarkMode() === dark &&
       shapes.every((shape) => shape.type === 'draw' || shape.type === 'highlight')
     )
-      stillPng.current = { picture, shapes, theme, dark, bounds, blob }
+      stillPng.current = { picture, shapes, theme, dark, bounds, blob, overlay }
     return blob
   }
   async function encodePng(output: HTMLCanvasElement) {

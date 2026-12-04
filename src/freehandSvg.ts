@@ -1,6 +1,6 @@
 import type { Editor, TLDrawShape, TLHighlightShape, TLShapeId } from 'tldraw'
 
-type FreehandShape = TLDrawShape | TLHighlightShape
+export type FreehandShape = TLDrawShape | TLHighlightShape
 type StrokeSvg = { foreground: string; background?: string }
 export type FreehandSvg = { header: string; strokes: Map<FreehandShape, StrokeSvg> }
 
@@ -65,22 +65,20 @@ export async function updateFreehandSvg(
   const strokes = new Map<FreehandShape, StrokeSvg>()
   const backgrounds: string[] = []
   const foregrounds: string[] = []
-  let unchanged = shapes.length === previous.strokes.size
-  const before = previous.strokes.keys()
   for (const shape of shapes) {
     const stroke = previous.strokes.get(shape) ?? changed?.strokes.get(shape)
     if (!stroke) return null
-    unchanged &&= before.next().value === shape
     strokes.set(shape, stroke)
     foregrounds.push(stroke.foreground)
     if (stroke.background) backgrounds.push(stroke.background)
   }
   return {
-    blob: unchanged
-      ? null
-      : new Blob([previous.header, '<defs/>', ...backgrounds, ...foregrounds, '</svg>'], {
-          type: 'image/svg+xml',
-        }),
+    blob: new Blob(
+      [[previous.header, '<defs/>', ...backgrounds, ...foregrounds, '</svg>'].join('')],
+      {
+        type: 'image/svg+xml',
+      },
+    ),
     svg: { header: previous.header, strokes },
   }
 }

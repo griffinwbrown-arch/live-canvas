@@ -8,14 +8,40 @@ import { findEditorWindow } from './editor-window.mjs'
 const root = path.resolve(process.argv[2] || '.')
 const profileExport = process.env.LIVE_CANVAS_PROFILE_EXPORT === '1'
 const hiddenExport = process.env.LIVE_CANVAS_HIDDEN_EXPORT === '1'
-const staticExport = process.env.LIVE_CANVAS_STATIC_EXPORT === '1'
+const offscreenExport = process.env.LIVE_CANVAS_OFFSCREEN_EXPORT === '1'
+const staticExport = offscreenExport || process.env.LIVE_CANVAS_STATIC_EXPORT === '1'
 const holdSaveDialog = process.env.LIVE_CANVAS_HOLD_SAVE_DIALOG === '1'
 process.chdir(root)
 const outputDirectory = path.join(root, 'test-results')
 await mkdir(outputDirectory, { recursive: true })
 const pngDirectory = await mkdtemp(path.join(outputDirectory, 'performance-'))
 const port = 18437
-const server = await createServer({ root, server: { port } })
+const server = await createServer({
+  root,
+  server: { port },
+  plugins: offscreenExport
+    ? [
+        {
+          name: 'offscreen-export-fixture',
+          enforce: 'pre',
+          transform(code, id) {
+            if (!id.replaceAll('\\', '/').endsWith('/src/main.tsx')) return
+            return (
+              "import { createShapeId } from 'tldraw'\n" +
+              code.replace(
+                'editor.current = ed',
+                'editor.current = ed; window.addBenchmarkOffscreenStroke = () => {' +
+                  ' const stroke = ed.getCurrentPageShapes().find((shape) => shape.type === "draw");' +
+                  ' const { maxX, maxY } = ed.getViewportPageBounds();' +
+                  ' ed.createShape({ id: createShapeId(), type: "draw", x: maxX + 10000, y: maxY + 10000, props: stroke.props });' +
+                  ' }',
+              )
+            )
+          },
+        },
+      ]
+    : [],
+})
 await server.listen()
 const origin = `http://127.0.0.1:${port}`
 let app
@@ -277,6 +303,7 @@ try {
           globalThis.benchmarkPngValidatedAt = null
         })
       const next = 2 + snipSamples.length + fullSamples.length
+      if (offscreenExport && i > 0) await page.evaluate(() => window.addBenchmarkOffscreenStroke())
       await trigger()
       await page.waitForFunction((count) => window.benchmark.measurements.length === count, next, {
         polling: 20,
@@ -336,11 +363,13 @@ try {
   }
   const fullLabel = holdSaveDialog
     ? '4K source, full export, 200 ms simulated save picker'
-    : staticExport
-      ? '4K source, repeated frozen save, 8 pen strokes'
-      : hiddenExport
-        ? '4K source, full export, hidden editor'
-        : '4K source, full export, 8 pen strokes'
+    : offscreenExport
+      ? '4K source, frozen save after offscreen pen edits'
+      : staticExport
+        ? '4K source, repeated frozen save, 8 pen strokes'
+        : hiddenExport
+          ? '4K source, full export, hidden editor'
+          : '4K source, full export, 8 pen strokes'
   if (staticExport)
     console.log(JSON.stringify(report('First frozen save', fullSamples.slice(0, 1))))
   console.log(JSON.stringify(report(fullLabel, fullSamples.slice(1))))

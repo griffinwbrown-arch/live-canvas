@@ -6,10 +6,25 @@ import { findEditorWindow } from './editor-window.mjs'
 
 const root = path.resolve(process.argv[2] || '.')
 const shapeCount = Number(process.argv[3] || 780)
+const pointCount = Number(process.argv[4] || 84)
+const profile = process.env.LIVE_CANVAS_PROFILE_INK_EDITS === '1'
 assert.ok(Number.isInteger(shapeCount) && shapeCount >= 100 && shapeCount <= 2400)
+assert.ok(Number.isInteger(pointCount) && pointCount >= 25 && pointCount <= 600)
 process.chdir(root)
 const port = 18448
-let incremental = false
+let freehandLimit = 0
+let canReuseOffscreenPng = false
+function timeStages(code, stages) {
+  if (!profile) return code
+  for (const [name, statement] of Object.entries(stages)) {
+    assert.ok(code.includes(statement), `Missing ${name} timing point`)
+    code = code.replace(
+      statement,
+      `const ${name}Start = performance.now()\n${statement}\nwindow.inkEditPhases?.push(['${name}', performance.now() - ${name}Start])`,
+    )
+  }
+  return code
+}
 const server = await createServer({
   root,
   server: { port, strictPort: true },
@@ -20,17 +35,37 @@ const server = await createServer({
       transform(code, id) {
         const file = id.replaceAll('\\', '/')
         if (file.endsWith('/src/inkExport.ts')) {
-          incremental = code.includes('updateFreehandSvg(')
-          return code.replace(
+          const match = /const svgLimit = freehand \? ([\d_]+)/.exec(code)
+          freehandLimit = Number(match?.[1]?.replaceAll('_', '')) || 0
+          const image = code
+            .split('\n')
+            .find((line) => line.includes('const image =') && line.includes('await loadSvg('))
+          return timeStages(code, image ? { raster: image } : {}).replace(
             'const cached = previousInk.get(editor)',
             'const cached = window.benchmarkFullInk ? undefined : previousInk.get(editor)',
           )
         }
         if (!file.endsWith('/src/main.tsx')) return
-        return `import { b64Vecs, createShapeId } from 'tldraw'\n${code
+        canReuseOffscreenPng = code.includes('cached.overlay === overlay')
+        const overlay = code
+          .split('\n')
+          .find(
+            (line) =>
+              line.includes('const overlay = await ') &&
+              / (renderExportInk|inkForView)\(/.test(line),
+          )
+        const composeAndEncode = 'const blob = await encodePng(await composite(rect))'
+        return `import { b64Vecs, createShapeId } from 'tldraw'\n${timeStages(code, {
+          ...(code.includes(composeAndEncode) ? { composeAndEncode } : {}),
+          ...(overlay ? { overlay } : {}),
+        })
           .replace(
-            'cached?.picture === picture',
-            '!window.benchmarkFullInk && cached?.picture === picture',
+            'const cached = stillPng.current',
+            'const cached = window.benchmarkFullInk ? undefined : stillPng.current',
+          )
+          .replace(
+            'async function encodePng(output: HTMLCanvasElement) {',
+            'async function encodePng(output: HTMLCanvasElement) { window.inkEditEncodes = (window.inkEditEncodes || 0) + 1;',
           )
           .replace(
             'editor.current = ed',
@@ -61,78 +96,89 @@ try {
       globalThis.inkEditImage = Buffer.from(await (await item.getType('image/png')).arrayBuffer())
     }
   })
-  const setup = await page.evaluate((shapeCount) => {
-    const { editor, b64Vecs, createShapeId } = window.inkEditFixture
-    const bounds = editor.getViewportPageBounds()
-    const segment = {
-      type: 'free',
-      dim: 3,
-      path: b64Vecs.encodePoints(
-        Array.from({ length: 84 }, (_, i) => ({
-          x: i * 0.77,
-          y: Math.sin(i * 0.18) * 6,
-          z: 0.5 + Math.cos(i * 0.08) * 0.2,
-        })),
-        3,
-      ),
-    }
-    const stroke = (id, x, y, color = 'black', type = 'draw') => ({
-      id: createShapeId(id),
-      type,
-      x,
-      y,
-      props: { segments: [segment], isComplete: true, isPen: true, color },
-    })
-    const columns = Math.max(30, Math.round(Math.sqrt(shapeCount * 1.2)))
-    const rows = Math.ceil(shapeCount / columns)
-    const denseInk = Array.from({ length: shapeCount }, (_, i) =>
-      stroke(
-        `existing-${i}`,
-        bounds.x + 80 + (i % columns) * ((bounds.w - 160) / columns),
-        bounds.y + 65 + Math.floor(i / columns) * ((bounds.h - 130) / rows),
-        ['black', 'red', 'blue'][i % 3],
-        i % 10 === 0 ? 'highlight' : 'draw',
-      ),
-    )
-    editor.createShapes(denseInk)
-    window.makeEditedStroke = (i) =>
-      stroke(
-        `edited-${i}`,
-        bounds.center.x + i * 9 - 20,
-        bounds.center.y + i * 9 - 25,
-        i % 2 === 0 ? 'green' : 'violet',
-        i % 2 === 0 ? 'draw' : 'highlight',
-      )
-    const toImage = editor.toImage.bind(editor)
-    const renders = (window.inkEditRenders = [])
-    editor.toImage = async (ids, options) => {
-      const start = performance.now()
-      const result = await toImage(ids, options)
-      renders.push({
-        count: ids.length,
-        elapsedMs: performance.now() - start,
+  const setup = await page.evaluate(
+    ({ shapeCount, pointCount }) => {
+      const { editor, b64Vecs, createShapeId } = window.inkEditFixture
+      const bounds = editor.getViewportPageBounds()
+      const segment = {
+        type: 'free',
+        dim: 3,
+        path: b64Vecs.encodePoints(
+          Array.from({ length: pointCount }, (_, i) => ({
+            x: i * 0.77,
+            y: Math.sin(i * 0.18) * 6,
+            z: 0.5 + Math.cos(i * 0.08) * 0.2,
+          })),
+          3,
+        ),
+      }
+      const stroke = (id, x, y, color = 'black', type = 'draw') => ({
+        id: createShapeId(id),
+        type,
+        x,
+        y,
+        props: { segments: [segment], isComplete: true, isPen: true, color },
       })
-      return result
-    }
-    return { shapeCount: editor.getCurrentPageShapeIds().size }
-  }, shapeCount)
+      const columns = Math.max(30, Math.round(Math.sqrt(shapeCount * 1.2)))
+      const rows = Math.ceil(shapeCount / columns)
+      const denseInk = Array.from({ length: shapeCount }, (_, i) =>
+        stroke(
+          `existing-${i}`,
+          bounds.x + 80 + (i % columns) * ((bounds.w - 160) / columns),
+          bounds.y + 65 + Math.floor(i / columns) * ((bounds.h - 130) / rows),
+          ['black', 'red', 'blue'][i % 3],
+          i % 10 === 0 ? 'highlight' : 'draw',
+        ),
+      )
+      editor.createShapes(denseInk)
+      window.makeEditedStroke = (i) =>
+        stroke(
+          `edited-${i}`,
+          bounds.center.x + i * 9 - 20,
+          bounds.center.y + i * 9 - 25,
+          i % 2 === 0 ? 'green' : 'violet',
+          i % 2 === 0 ? 'draw' : 'highlight',
+        )
+      const toImage = editor.toImage.bind(editor)
+      const renders = (window.inkEditRenders = [])
+      editor.toImage = async (ids, options) => {
+        const start = performance.now()
+        const result = await toImage(ids, options)
+        renders.push({
+          count: ids.length,
+          elapsedMs: performance.now() - start,
+          bytes: result.blob.size,
+        })
+        return result
+      }
+      return { shapeCount: editor.getCurrentPageShapeIds().size }
+    },
+    { shapeCount, pointCount },
+  )
   assert.equal(setup.shapeCount, shapeCount)
 
   async function copy(full = false) {
     await app.evaluate(() => {
       globalThis.inkEditImage = undefined
     })
-    const result = await page.evaluate(async (full) => {
-      window.benchmarkFullInk = full
-      const renders = window.inkEditRenders
-      const start = performance.now()
-      const offset = renders.length
-      await window.inkEditFixture.exportPng()
-      return {
-        elapsedMs: performance.now() - start,
-        renders: renders.slice(offset),
-      }
-    }, full)
+    const result = await page.evaluate(
+      async ({ full, profile }) => {
+        window.benchmarkFullInk = full
+        if (profile) window.inkEditPhases = []
+        const renders = window.inkEditRenders
+        const beforeEncodes = window.inkEditEncodes || 0
+        const start = performance.now()
+        const offset = renders.length
+        await window.inkEditFixture.exportPng()
+        return {
+          elapsedMs: performance.now() - start,
+          renders: renders.slice(offset),
+          encodes: (window.inkEditEncodes || 0) - beforeEncodes,
+          phases: profile ? window.inkEditPhases : undefined,
+        }
+      },
+      { full, profile },
+    )
     assert.ok(await app.evaluate(() => !!globalThis.inkEditImage), 'Copy must write a PNG')
     return result
   }
@@ -150,7 +196,33 @@ try {
       const b = expected.getBitmap()
       const { width, height } = actual.getSize()
       const sameSize = width === expected.getSize().width && height === expected.getSize().height
-      return { sameSize, width, height, samePixels: a.equals(b) }
+      const samePixels = a.equals(b)
+      let mismatch
+      if (sameSize && !samePixels) {
+        const leftTop = [width, height]
+        const rightBottom = [-1, -1]
+        let pixels = 0
+        let maxDifference = 0
+        for (let i = 0; i < a.length; i += 4) {
+          const difference = Math.max(
+            Math.abs(a[i] - b[i]),
+            Math.abs(a[i + 1] - b[i + 1]),
+            Math.abs(a[i + 2] - b[i + 2]),
+            Math.abs(a[i + 3] - b[i + 3]),
+          )
+          if (!difference) continue
+          pixels++
+          maxDifference = Math.max(maxDifference, difference)
+          const x = (i / 4) % width
+          const y = Math.floor(i / 4 / width)
+          leftTop[0] = Math.min(leftTop[0], x)
+          leftTop[1] = Math.min(leftTop[1], y)
+          rightBottom[0] = Math.max(rightBottom[0], x)
+          rightBottom[1] = Math.max(rightBottom[1], y)
+        }
+        mismatch = { pixels, maxDifference, leftTop, rightBottom }
+      }
+      return { sameSize, width, height, samePixels, mismatch }
     })
     assert.ok(
       comparison.sameSize && comparison.samePixels,
@@ -172,11 +244,33 @@ try {
     edits.push(await copy())
   }
   assert.equal(first.renders[0].count, shapeCount)
+  const incremental = first.renders[0].bytes <= freehandLimit
   if (incremental) {
     assert.deepEqual(
       edits.map(({ renders }) => renders.map(({ count }) => count)),
       [[1], [1], [1], [], [1], [1], [1], []],
     )
+  }
+  await app.evaluate(() => {
+    globalThis.inkEditUnchangedPng = globalThis.inkEditImage
+  })
+  const offscreen = []
+  for (let i = 0; i < 6; i++) {
+    await page.evaluate((i) => {
+      const { editor } = window.inkEditFixture
+      editor.createShape({ ...window.makeEditedStroke(50 + i), x: 8000 + i * 20, y: 4000 })
+    }, i)
+    const result = await copy()
+    if (canReuseOffscreenPng && incremental) assert.equal(result.encodes, 0)
+    assert.equal(
+      await app.evaluate(() => {
+        const bytes = (image) => (Buffer.isBuffer(image) ? image : image.toPNG())
+        return bytes(globalThis.inkEditUnchangedPng).equals(bytes(globalThis.inkEditImage))
+      }),
+      true,
+      'Offscreen ink must preserve the exact clipboard PNG',
+    )
+    offscreen.push(result)
   }
   for (const edit of [
     'append',
@@ -219,13 +313,17 @@ try {
   }
   const durations = edits.map((run) => run.elapsedMs).sort((a, b) => a - b)
   const mid = durations.length / 2
+  const offscreenDurations = offscreen.map((row) => row.elapsedMs).sort((a, b) => a - b)
   console.log(
     JSON.stringify({
       root,
       ...setup,
+      pointCount,
       first,
       medianMs: +((durations[mid - 1] + durations[mid]) / 2).toFixed(1),
       edits,
+      offscreenMedianMs: +((offscreenDurations[2] + offscreenDurations[3]) / 2).toFixed(1),
+      offscreen,
       identicalReferencePixels: true,
     }),
   )
