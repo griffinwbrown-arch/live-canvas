@@ -245,12 +245,16 @@ async function resolveWindowSelection(id, generation) {
   return fresh
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+let validatedPng = null
 function pngFrom(data) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
     throw Error('Invalid or oversized image.')
   const png = Buffer.from(data)
   if (!png.subarray(0, pngSignature.length).equals(pngSignature)) throw Error('Invalid PNG image.')
-  if (nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
+  if (!validatedPng?.equals(png)) {
+    if (nativeImage.createFromBuffer(png).isEmpty()) throw Error('The image is empty.')
+    validatedPng = png.length <= 8_000_000 ? png : null
+  }
   return png
 }
 app.whenReady().then(async () => {
@@ -561,12 +565,14 @@ app.whenReady().then(async () => {
     if (isMainFrame && !isSameDocument) {
       editorCaptureReady = false
       clearWindowOffer()
+      validatedPng = null
     }
   })
   main.webContents.on('render-process-gone', () => {
     editorCaptureReady = false
     pendingCrop = null
     clearWindowOffer()
+    validatedPng = null
     captureGeneration++
     saveToken++
     saveDestination = null

@@ -52,7 +52,8 @@ const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
 const snipPath = path.resolve('test-results/snip.png')
 try {
   await fs.mkdir('test-results', { recursive: true })
-  await app.evaluate(({ BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain }, filePath) => {
+  await app.evaluate((electron, filePath) => {
+    const { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage } = electron
     BrowserWindow.getAllWindows()
       .find((win) => win.getTitle() === 'Live Canvas')
       .showInactive()
@@ -65,6 +66,12 @@ try {
         'image/png': new Blob([globalThis.copiedCanvas], { type: 'image/png' }),
       }),
     ]
+    const decode = nativeImage.createFromBuffer.bind(nativeImage)
+    globalThis.validatedPngCount = 0
+    nativeImage.createFromBuffer = (...args) => {
+      globalThis.validatedPngCount++
+      return decode(...args)
+    }
     dialog.showSaveDialog = async () =>
       globalThis.cancelSave ? { canceled: true } : { canceled: false, filePath }
     ipcMain.removeHandler('sources')
@@ -122,8 +129,25 @@ try {
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
   const before = await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64'))
   assert.equal(await page.evaluate(() => window.pngWorkerJobs), 1)
+  await page.locator('.save-button').click()
+  await page.getByRole('status').filter({ hasText: 'Saved snip.png' }).waitFor()
+  assert.equal((await fs.readFile(snipPath)).toString('base64'), before)
+  assert.equal(
+    await page.evaluate(() => window.pngWorkerJobs),
+    1,
+    'Unchanged exports reuse the PNG',
+  )
+  assert.equal(
+    await app.evaluate(() => globalThis.validatedPngCount),
+    1,
+    'Electron decodes the same PNG once',
+  )
   await bar.getByRole('button', { name: 'Clear', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 0)
+  await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
+  const cleared = await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64'))
+  assert.notEqual(cleared, before, 'An edit must invalidate the exported PNG')
   await bar.getByRole('button', { name: 'Undo', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 2)
   assert.equal(
@@ -228,10 +252,22 @@ try {
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
   const exported = await app.evaluate(({ nativeImage }) => {
     const image = nativeImage.createFromBuffer(Buffer.from(globalThis.copiedCanvas))
-    const pixel = (image.getSize().width * 450 + 160) * 4
-    return [...image.getBitmap().subarray(pixel, pixel + 3)].reverse()
+    const size = image.getSize()
+    const pixel = (size.width * 450 + 160) * 4
+    return { size, rgb: [...image.getBitmap().subarray(pixel, pixel + 3)].reverse() }
   })
-  assertPixel(exported, oldColor)
+  assertPixel(exported.rgb, oldColor)
+  const frozenEncodes = await page.evaluate(() => window.pngWorkerJobs)
+  await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+  await page.locator('.save-button').click()
+  await page.getByRole('status').filter({ hasText: 'Saved snip.png' }).waitFor()
+  const zoomed = await app.evaluate(
+    ({ nativeImage }, filePath) => nativeImage.createFromPath(filePath).getSize(),
+    snipPath,
+  )
+  assert.ok(zoomed.width < exported.size.width && zoomed.height < exported.size.height)
+  assert.equal(await page.evaluate(() => window.pngWorkerJobs), frozenEncodes + 1)
+  await page.getByRole('button', { name: 'Reset view zoom', exact: true }).click()
   await bar.getByRole('button', { name: 'Resume', exact: true }).click()
   await video.evaluate(
     (element) => new Promise((resolve) => element.requestVideoFrameCallback(resolve)),
@@ -494,6 +530,7 @@ try {
       zoom125Percent: true,
       widths: [1440, 800, 390],
       rendererErrors: errors,
+      reusedStaticExport: true,
     }),
   )
 } catch (error) {

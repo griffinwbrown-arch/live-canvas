@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Box, Editor, Tldraw } from 'tldraw'
+import { Box, Editor, Tldraw, type TLShape, type TLTheme } from 'tldraw'
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite'
 import {
   FULL,
@@ -30,6 +30,14 @@ const components = {
   HelperButtons: null,
 }
 const camera = { isLocked: true, wheelBehavior: 'none' as const, zoomSteps: [0.125, 1, 8] }
+type StillPng = {
+  picture: HTMLCanvasElement | HTMLImageElement | null
+  shapes: TLShape[]
+  theme: TLTheme
+  dark: boolean
+  bounds: string
+  blob: Blob
+}
 const assetUrls = getAssetUrlsByImport((url) => new URL(url, document.baseURI).href)
 const readBlob = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -80,6 +88,7 @@ function App() {
   const [busy, setBusy] = useState(false)
   const exporting = useRef(false)
   const pngWorker = useRef<Worker | null>(null)
+  const stillPng = useRef<StillPng | null>(null)
   useEffect(() => {
     if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
     let worker: Worker
@@ -116,6 +125,9 @@ function App() {
     navigation,
   )
   const picture = mode === 'live' ? video : mode === 'blank' ? null : still
+  useLayoutEffect(() => {
+    stillPng.current = null
+  }, [picture])
   const state = useRef({ mode, crop, size, view, picture })
   state.current = { mode, crop, size, view, picture }
   const navigate = (
@@ -464,7 +476,41 @@ function App() {
     }
   }
   async function renderPng(rect?: CaptureRect) {
-    const output = await composite(rect)
+    const { mode, picture, view } = state.current
+    if (mode === 'live' || picture instanceof HTMLVideoElement)
+      return encodePng(await composite(rect))
+
+    const ed = editor.current!
+    const shapes = ed.getCurrentPageShapes()
+    const theme = ed.getCurrentTheme()
+    const dark = ed.user.getIsDarkMode()
+    const { page, source } = view
+    const bounds = JSON.stringify([page, source, rect ?? FULL])
+    const cached = stillPng.current
+    if (
+      cached?.picture === picture &&
+      cached.shapes === shapes &&
+      cached.theme === theme &&
+      cached.dark === dark &&
+      cached.bounds === bounds
+    )
+      return cached.blob
+
+    stillPng.current = null
+    const blob = await encodePng(await composite(rect))
+    // Freehand ink uses no fonts, external assets, or bindings that can change independently.
+    if (
+      blob.size <= 8_000_000 &&
+      state.current.picture === picture &&
+      ed.getCurrentPageShapes() === shapes &&
+      ed.getCurrentTheme() === theme &&
+      ed.user.getIsDarkMode() === dark &&
+      shapes.every((shape) => shape.type === 'draw' || shape.type === 'highlight')
+    )
+      stillPng.current = { picture, shapes, theme, dark, bounds, blob }
+    return blob
+  }
+  async function encodePng(output: HTMLCanvasElement) {
     const worker = pngWorker.current
     if (worker) {
       try {

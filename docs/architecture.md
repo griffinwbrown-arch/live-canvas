@@ -21,7 +21,7 @@ Capture runs at a requested maximum of 30 fps. Chromium presents the video direc
 
 `src/inkExport.ts` caches input bounds for ordinary freehand strokes. The renderer omits distant standalone ink before SVG export, with extra space around the selection for stroke width and antialiasing. Text, frames, and transformed or nested strokes follow the standard tldraw export path.
 
-The renderer transfers the composited bitmap to a dedicated PNG worker. On desktop, Save opens the file picker while the worker encodes the image. The main process writes the validated PNG to the path selected in that dialog.
+The renderer transfers the composited bitmap to a dedicated PNG worker. On desktop, Save opens the file picker while the worker encodes the image. An unchanged frozen frame, pasted screenshot, or whiteboard with only freehand ink can reuse its last PNG. The main process reuses validation only for byte-identical data. Both caches hold one PNG of at most 8 MB. The validated PNG is written to the path selected in the dialog.
 
 `src/useViewGestures.ts` reserves touch for view navigation. Pen/mouse input remains available to tldraw or explicit source control. UI controls are excluded from gestures.
 

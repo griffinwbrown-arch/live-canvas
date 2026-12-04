@@ -40,6 +40,8 @@ Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K ca
 
 Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, and native PNG validation without the five-second mirroring samples.
 
+Set `$env:LIVE_CANVAS_STATIC_EXPORT = '1'` to measure the first and next five PNG saves of the same frozen frame. The benchmark checks exact PNG bytes across saves and counts repeated encoding and validation when profiling is also enabled.
+
 Set `$env:LIVE_CANVAS_HIDDEN_EXPORT = '1'` to run three full PNG saves while the native editor window is hidden. The benchmark reports the time to request the save dialog and the time through the disk write separately. Save-dialog estimates below 2 ms fall within the resolution of the cross-process clock measurement.
 
 Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility, screenshot paste time, and when the first source becomes selectable in a 24-window chooser. The optional checkout path works the same way. The script supplies a generated 4K thumbnail to region pickers that request one, dismisses the picker without starting a stream, and stubs the clipboard and source list with synthetic fixtures.
