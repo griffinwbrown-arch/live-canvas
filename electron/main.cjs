@@ -155,6 +155,53 @@ async function captureMonitorImage(display) {
   if (!picture || picture.isEmpty()) throw Error('Could not take a screenshot of this monitor.')
   return picture
 }
+function hasFineDetail(pixels, width) {
+  // PNG compresses flat areas and smooth gradients quickly. Sample horizontally adjacent
+  // pixels to identify photos, video, and other screen content with fine detail.
+  const pixelCount = pixels.length / 4
+  // An odd step avoids repeatedly sampling the same columns on even-width displays.
+  const step = Math.floor(pixelCount / 2048) | 1
+  let detailed = 0
+  let samples = 0
+  for (let pixel = 1; pixel < pixelCount; pixel += step) {
+    if (pixel % width === 0) continue
+    const i = pixel * 4
+    const difference =
+      Math.abs(pixels[i] - pixels[i - 4]) +
+      Math.abs(pixels[i + 1] - pixels[i - 3]) +
+      Math.abs(pixels[i + 2] - pixels[i - 2])
+    if (difference > 48) detailed++
+    samples++
+  }
+  return detailed * 6 > samples
+}
+function bitmapPreview(picture) {
+  if (process.platform !== 'win32') return null
+  const { width, height } = picture.getSize(1)
+  const area = width * height
+  if (area < 1_000_000 || area > 8_500_000) return null
+  let pixels
+  try {
+    pixels = picture.toBitmap()
+  } catch {
+    return null
+  }
+  if (pixels.length !== area * 4 || !hasFineDetail(pixels, width)) return null
+  for (let i = 3; i < pixels.length; i += 4) {
+    if (pixels[i] !== 255) return null
+  }
+  // Windows supplies top-down BGRA pixels. Chromium can load opaque pixels directly as a BMP.
+  const header = Buffer.alloc(54)
+  header.write('BM')
+  header.writeUInt32LE(header.length + pixels.length, 2)
+  header.writeUInt32LE(header.length, 10)
+  header.writeUInt32LE(40, 14)
+  header.writeInt32LE(width, 18)
+  header.writeInt32LE(-height, 22)
+  header.writeUInt16LE(1, 26)
+  header.writeUInt16LE(32, 28)
+  return [header, pixels]
+}
 async function cropScreen(usePointer = false, freeze = false) {
   if (cropDisplayId !== undefined) return
   const display = usePointer
@@ -174,7 +221,10 @@ async function cropScreen(usePointer = false, freeze = false) {
     if (Object.keys(bounds).some((key) => bounds[key] !== display.bounds[key]))
       overlay.setBounds(display.bounds)
     frozenCropImage = picture
-    overlay.webContents.send('crop-picture', picture?.toDataURL() ?? null)
+    overlay.webContents.send(
+      'crop-picture',
+      picture ? (bitmapPreview(picture) ?? picture.toDataURL()) : null,
+    )
     overlay.show()
   } catch (error) {
     cropDisplayId = undefined

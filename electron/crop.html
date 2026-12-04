@@ -52,6 +52,7 @@
     <p id="hint">Drag to send a live crop to Live Canvas · Esc to cancel</p>
     <script>
       let start
+      let previewUrl
       const rect = document.getElementById('rect')
       function resetSelection() {
         if (start && document.body.hasPointerCapture(start.pointerId))
@@ -59,13 +60,18 @@
         start = null
         rect.style.display = 'none'
       }
-      window.crop.onPicture((url) => {
+      window.crop.onPicture((preview) => {
         resetSelection()
         const picture = document.getElementById('picture')
-        if (url) picture.src = url
+        if (previewUrl) URL.revokeObjectURL(previewUrl)
+        previewUrl =
+          preview && typeof preview !== 'string'
+            ? URL.createObjectURL(new Blob(preview, { type: 'image/bmp' }))
+            : null
+        if (preview) picture.src = previewUrl ?? preview
         else picture.removeAttribute('src')
-        picture.hidden = !url
-        document.getElementById('hint').textContent = url
+        picture.hidden = !preview
+        document.getElementById('hint').textContent = preview
           ? 'Drag to freeze a region in Live Canvas · Esc to cancel'
           : 'Drag to send a live crop to Live Canvas · Esc to cancel'
       })

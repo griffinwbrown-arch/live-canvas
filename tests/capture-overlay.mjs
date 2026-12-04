@@ -43,14 +43,16 @@ try {
     desktopCapturer.getSources = (options) => {
       globalThis.captureLookups.push(options)
       if (options.thumbnailSize.width) {
-        const width = 800
-        const height = 600
+        const width = 1280
+        const height = 960
         const pixels = Buffer.alloc(width * height * 4)
         for (let i = 0; i < pixels.length; i += 4) {
-          const left = (i / 4) % width < width / 2
-          pixels[i] = 64
-          pixels[i + 1] = left ? 40 : 200
-          pixels[i + 2] = 16
+          const column = (i / 4) % width
+          const left = column < width / 2
+          const stripe = i / 4 >= width * 640 && column % 2 === 0
+          pixels[i] = stripe ? 120 : 64
+          pixels[i + 1] = stripe ? 20 : left ? 40 : 200
+          pixels[i + 2] = stripe ? 212 : 16
           pixels[i + 3] = 255
         }
         return Promise.resolve([
@@ -142,7 +144,22 @@ try {
   await page.getByRole('button', { name: /^Snip frozen region/ }).click()
   await waitForPicker(true)
   await crop.getByText('Drag to freeze a region').waitFor()
-  await crop.waitForFunction(() => document.querySelector('#picture').naturalWidth === 800)
+  await crop.waitForFunction(() => document.querySelector('#picture').naturalWidth === 1280)
+  const preview = await crop.locator('#picture').evaluate(async (image) => {
+    await image.decode()
+    const check = document.createElement('canvas')
+    check.width = 1
+    check.height = 2
+    const context = check.getContext('2d')
+    context.drawImage(image, 256, 192, 1, 1, 0, 0, 1, 1)
+    context.drawImage(image, 256, 768, 1, 1, 0, 1, 1, 1)
+    return {
+      bitmap: image.src.startsWith('blob:'),
+      pixels: [...context.getImageData(0, 0, 1, 2).data],
+    }
+  })
+  assert.equal(preview.bitmap, process.platform === 'win32')
+  assert.deepEqual(preview.pixels, [16, 40, 64, 255, 212, 20, 120, 255])
   await crop.mouse.move(size.w * 0.2, size.h * 0.2)
   await crop.mouse.down()
   await crop.mouse.move(size.w * 0.45, size.h * 0.45)
@@ -160,7 +177,7 @@ try {
       pixel: [...ctx.getImageData(0, 0, 1, 1).data],
     }
   })
-  assert.ok(Math.abs(still.width - 200) <= 1 && Math.abs(still.height - 150) <= 1)
+  assert.ok(Math.abs(still.width - 320) <= 1 && Math.abs(still.height - 240) <= 1)
   assert.deepEqual(still.pixel, [16, 40, 64, 255])
   assert.equal(await page.evaluate(() => window.displayRequests), 2)
   assert.equal(
