@@ -3,6 +3,7 @@ import { createServer } from 'vite'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findEditorWindow } from './editor-window.mjs'
 const out = new URL('../docs/demos/assets/', import.meta.url)
 await fs.mkdir(out, { recursive: true })
 const server = await createServer({ server: { port: 18437 } })
@@ -12,10 +13,10 @@ const app = await electron.launch({
   env: { ...process.env, LIVE_CANVAS_DEV: 'http://127.0.0.1:18437' },
 })
 try {
-  const page = await app.firstWindow()
+  const page = await findEditorWindow(app)
   await page.waitForSelector('.tl-canvas')
   await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0]
+    const w = BrowserWindow.getAllWindows().find((win) => win.getTitle() === 'Live Canvas')
     w.setContentSize(1440, 900)
     w.showInactive()
   })

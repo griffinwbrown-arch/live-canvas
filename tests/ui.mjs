@@ -3,13 +3,14 @@ import { createServer } from 'vite'
 import fs from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { findEditorWindow } from '../scripts/editor-window.mjs'
 const server = await createServer({ server: { port: 18435 } })
 await server.listen()
 const app = await electron.launch({
   args: ['.', '--test'],
   env: { ...process.env, LIVE_CANVAS_DEV: 'http://127.0.0.1:18435' },
 })
-const page = await app.firstWindow()
+const page = await findEditorWindow(app)
 page.setDefaultTimeout(15000)
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
@@ -31,7 +32,10 @@ const shot = async (name) => {
 const displayedPixel = (x, y) =>
   app.evaluate(
     async ({ BrowserWindow }, { x, y }) => {
-      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(
+      const win = BrowserWindow.getAllWindows().find(
+        (window) => window.getTitle() === 'Live Canvas',
+      )
+      const image = await win.webContents.capturePage(
         { x, y, width: 1, height: 1 },
         { stayAwake: true },
       )
@@ -48,12 +52,19 @@ const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
 const snipPath = path.resolve('test-results/snip.png')
 try {
   await fs.mkdir('test-results', { recursive: true })
-  await app.evaluate(({ BrowserWindow, clipboard, dialog, ipcMain }, filePath) => {
-    BrowserWindow.getAllWindows()[0].showInactive()
+  await app.evaluate(({ BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain }, filePath) => {
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Live Canvas')
+      .showInactive()
     clipboard.write = async ([item]) => {
       const image = await item.getType('image/png')
       globalThis.copiedCanvas = await image.arrayBuffer()
     }
+    clipboard.read = async () => [
+      new ClipboardItem({
+        'image/png': new Blob([globalThis.copiedCanvas], { type: 'image/png' }),
+      }),
+    ]
     dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     ipcMain.removeHandler('sources')
     ipcMain.handle('sources', () => [
@@ -379,13 +390,19 @@ try {
   )
   await bar.getByRole('button', { name: 'Freeze', exact: true }).click()
   assert.equal(await page.locator('.pointer-control').count(), 0)
+  await bar.getByRole('button', { name: 'Source options' }).click()
+  await page.getByRole('button', { name: 'Paste screenshot' }).click()
+  await page.getByRole('status').filter({ hasText: 'Screenshot ready' }).waitFor()
+  const pasted = page.locator('.picture img')
+  await pasted.waitFor()
+  assert.ok(await pasted.evaluate((image) => image.complete && image.naturalWidth > 0))
   await bar.getByRole('button', { name: 'Pen', exact: true }).click()
   await bar.getByRole('button', { name: 'Full screen', exact: true }).click()
   await page.waitForFunction(async () => (await window.desktop.windowState()).fullscreen)
   await bar.getByRole('button', { name: 'Exit full screen', exact: true }).click()
   await page.waitForFunction(async () => !(await window.desktop.windowState()).fullscreen)
   await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0]
+    const w = BrowserWindow.getAllWindows().find((win) => win.getTitle() === 'Live Canvas')
     w.setMinimumSize(320, 400)
     w.setContentSize(800, 650)
   })
@@ -393,15 +410,21 @@ try {
   await shot('ui-800')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1.25),
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Live Canvas')
+      .webContents.setZoomFactor(1.25),
   )
   await page.waitForFunction(() => innerWidth === 640)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
   await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1),
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Live Canvas')
+      .webContents.setZoomFactor(1),
   )
   await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows()[0].setContentSize(390, 844),
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Live Canvas')
+      .setContentSize(390, 844),
   )
   await page.waitForFunction(() => innerWidth === 390)
   await shot('ui-390')
@@ -429,6 +452,7 @@ try {
       livePictureCrop: true,
       liveFreezeAndResume: true,
       frozenPictureExport: true,
+      pastedPicture: true,
       liveSnipWithInk: true,
       pinchZoom: true,
       cropZoomReset: true,

@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
+import { findEditorWindow } from '../scripts/editor-window.mjs'
 const server = await createServer({ server: { port: 18434 }, cacheDir: '.vite-pointer' })
 await server.listen()
 const app = await electron.launch({
@@ -10,7 +11,7 @@ const app = await electron.launch({
 })
 const errors = []
 try {
-  const page = await app.firstWindow()
+  const page = await findEditorWindow(app)
   page.setDefaultTimeout(15000)
   page.on('pageerror', (e) => errors.push(e.message))
   await page.waitForSelector('.tl-canvas')

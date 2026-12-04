@@ -25,6 +25,8 @@ Capture runs at a requested maximum of 30 fps. Chromium presents the video direc
 
 `electron/main.cjs` owns screen selection, capture permissions, window controls, and clipboard/file operations. The renderer is sandboxed with Node integration disabled and context isolation enabled. IPC is exposed through a narrow preload interface; privileged handlers verify the main frame. New windows and renderer navigation are blocked.
 
+The region picker is a preloaded transparent window placed over the target monitor. It passes normalized drag bounds to the main process. The main process resolves the selected monitor and starts capture after the picker hides.
+
 `electron/input.cjs` runs a hidden PowerShell helper that compiles `InputBridge.cs` using Windows APIs. Source input is enabled explicitly. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
 
 Native Windows message forwarding is not a general remote-control solution. Scrolling and application compatibility remain limitations. No global input hooks, mouse-pointer warping, or security-prompt control are implemented.

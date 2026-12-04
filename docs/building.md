@@ -37,3 +37,5 @@ Run Electron integration suites sequentially; they share a separate test profile
 Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K capture, five-second mirroring samples, and export with eight pen strokes. Pass the path to a separate checkout with its dependencies installed to run the same workload on a baseline. The export timing includes renderer work, Electron IPC, and writing PNGs into `test-results`. The benchmark replaces the file picker so that measurements exclude user interaction with it.
 
 Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, and native PNG validation without the five-second mirroring samples.
+
+Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility and screenshot paste times. The optional checkout path works the same way. The script supplies a generated 4K thumbnail to versions that request one, dismisses the picker without starting a stream, and stubs the clipboard with a generated 4K PNG.

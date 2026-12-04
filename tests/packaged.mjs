@@ -2,6 +2,7 @@ import { _electron as electron } from 'playwright'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import { findEditorWindow } from '../scripts/editor-window.mjs'
 const executablePath =
   process.env.LIVE_CANVAS_EXE || path.resolve('release/win-unpacked/Live Canvas.exe')
 const app = await electron.launch({
@@ -11,7 +12,7 @@ const app = await electron.launch({
 })
 const errors = []
 try {
-  const page = await app.firstWindow()
+  const page = await findEditorWindow(app)
   page.setDefaultTimeout(20000)
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp } from 'node:fs/promises'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
+import { findEditorWindow } from './editor-window.mjs'
 
 const root = path.resolve(process.argv[2] || '.')
 const profileExport = process.env.LIVE_CANVAS_PROFILE_EXPORT === '1'
@@ -29,12 +30,14 @@ try {
     cwd: root,
     env: { ...process.env, LIVE_CANVAS_DEV: origin },
   })
-  const page = await app.firstWindow()
+  const page = await findEditorWindow(app)
   await page.waitForSelector('.tl-canvas')
   const startup = performance.now() - start
   await app.evaluate(
     ({ BrowserWindow, dialog, ipcMain, nativeImage }, { outputPath, profile }) => {
-      BrowserWindow.getAllWindows()[0].showInactive()
+      BrowserWindow.getAllWindows()
+        .find((win) => win.getTitle() === 'Live Canvas')
+        .showInactive()
       ipcMain.removeHandler('sources')
       ipcMain.handle('sources', () => [
         { id: 'screen:benchmark', name: 'Benchmark', thumbnail: '' },

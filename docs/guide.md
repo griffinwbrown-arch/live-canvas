@@ -14,7 +14,7 @@ flowchart LR
 
 Open Live Canvas on the screen where you want the live view, using the display selector in its Source menu. Move your pointer to the source monitor, press **Ctrl+Alt+S**, then click and drag over the area you want to mirror. That area appears in Live Canvas and keeps updating while you draw over it.
 
-You can also use **Capture region** from the Source menu, or choose an entire monitor or application window. The global shortcut targets the monitor under your pointer; the menu capture action uses the selected monitor or the primary monitor.
+You can also use **Capture region** from the Source menu, or choose an entire monitor or application window. The global shortcut targets the monitor under your pointer. The menu capture action uses the selected monitor or the primary monitor. The region picker sits over the live desktop. Capture starts when you finish dragging.
 
 ## Select and screen control are separate
 

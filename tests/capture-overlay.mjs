@@ -1,18 +1,43 @@
 import { _electron as electron } from 'playwright'
 import { createServer } from 'vite'
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+import { findEditorWindow } from '../scripts/editor-window.mjs'
 const server = await createServer({ server: { port: 18433 } })
 await server.listen()
 const app = await electron.launch({
   args: ['.', '--test'],
   env: { ...process.env, LIVE_CANVAS_DEV: 'http://127.0.0.1:18433' },
 })
+async function waitForPicker(visible) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const state = await app.evaluate(({ BrowserWindow, screen }) => {
+      const picker = BrowserWindow.getAllWindows().find(
+        (win) => win.getTitle() === 'Select capture area',
+      )
+      return (
+        picker && {
+          id: picker.id,
+          visible: picker.isVisible(),
+          bounds: picker.getBounds(),
+          target: screen.getPrimaryDisplay().bounds,
+        }
+      )
+    })
+    if (state?.visible === visible) return state
+    await delay(20)
+  }
+  throw new Error(`Region picker did not become ${visible ? 'visible' : 'hidden'}`)
+}
+
 try {
-  const page = await app.firstWindow()
+  const page = await findEditorWindow(app)
   page.setDefaultTimeout(20000)
   await page.waitForSelector('.tl-canvas')
   await app.evaluate(({ BrowserWindow, desktopCapturer }) => {
-    BrowserWindow.getAllWindows()[0].showInactive()
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Live Canvas')
+      .showInactive()
     const original = desktopCapturer.getSources.bind(desktopCapturer)
     globalThis.captureLookups = []
     desktopCapturer.getSources = (options) => {
@@ -25,38 +50,41 @@ try {
       window.lastCapture = data
     }),
   )
-  let nextWindow = app.waitForEvent('window')
-  nextWindow.catch(() => {})
+  const initialPicker = await waitForPicker(false)
   await page.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: /^Capture region/ }).click()
-  let crop = await nextWindow
-  await crop.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0)
-  const closed = crop.waitForEvent('close')
-  await crop.keyboard.press('Escape').catch((error) => {
-    if (!crop.isClosed()) throw error
-  })
-  await closed
-  assert.equal(await page.locator('.mode-button').innerText(), 'Canvas')
-  nextWindow = app.waitForEvent('window')
-  nextWindow.catch(() => {})
-  await page.getByRole('button', { name: 'Source options' }).click()
-  await page.getByRole('button', { name: /^Capture region/ }).click()
-  crop = await nextWindow
-  await crop.waitForFunction(() => document.querySelector('img')?.naturalWidth > 0)
+  const openedPicker = await waitForPicker(true)
+  assert.equal(initialPicker.id, openedPicker.id, 'The first request reuses the preloaded picker')
+  assert.deepEqual(openedPicker.bounds, openedPicker.target)
+  const crop = app.windows().find((win) => win.url().endsWith('/crop.html'))
+  assert.ok(crop)
+  await crop.getByText('Drag to send a live crop').waitFor()
+  assert.equal(await crop.locator('img').count(), 0)
   const size = await crop.evaluate(() => ({ w: innerWidth, h: innerHeight }))
   await crop.mouse.move(size.w * 0.2, size.h * 0.2)
   await crop.mouse.down()
+  await crop.mouse.move(size.w * 0.3, size.h * 0.3)
+  await crop.keyboard.press('Escape')
+  await crop.mouse.up()
+  await waitForPicker(false)
+  assert.equal(await crop.locator('#rect').isVisible(), false)
+  assert.equal(await page.locator('.mode-button').innerText(), 'Canvas')
+  await page.getByRole('button', { name: 'Source options' }).click()
+  await page.getByRole('button', { name: /^Capture region/ }).click()
+  const reopenedPicker = await waitForPicker(true)
+  assert.equal(reopenedPicker.id, initialPicker.id)
+  await crop.mouse.move(size.w * 0.2, size.h * 0.2)
+  await crop.mouse.down()
   await crop.mouse.move(size.w * 0.6, size.h * 0.6, { steps: 8 })
-  await crop.mouse.up().catch((error) => {
-    if (!crop.isClosed()) throw error
-  })
+  await crop.mouse.up()
   await page.waitForFunction(() => window.lastCapture)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.hide()))
   const capture = await page.evaluate(() => window.lastCapture)
   assert.ok(Math.abs(capture.crop.w - 0.4) < 0.01 && Math.abs(capture.crop.h - 0.4) < 0.01)
   await page.locator('.mode-button.live').waitFor()
   const lookups = await app.evaluate(() => globalThis.captureLookups)
-  assert.equal(lookups.filter(({ thumbnailSize }) => thumbnailSize.width === 0).length, 1)
+  assert.equal(lookups.length, 1)
+  assert.deepEqual(lookups[0].thumbnailSize, { width: 0, height: 0 })
   console.log(
     JSON.stringify({
       passed: true,

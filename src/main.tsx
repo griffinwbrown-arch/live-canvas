@@ -170,12 +170,17 @@ function App() {
       { force: true, immediate: true },
     )
   }, [view.page.x, view.page.y, view.zoom, ready])
-  const startCapture = async (id?: string, nextCrop: CaptureRect = { ...FULL }) => {
+  const startCapture = async (
+    id?: string,
+    nextCrop: CaptureRect = { ...FULL },
+    sourceSelected = false,
+  ) => {
     const attempt = ++sourceAttempt.current
     setBusy(true)
     let next: MediaStream | null = null
     try {
-      if (id && window.desktop) await window.desktop.selectSource(id)
+      if (id && window.desktop && !sourceSelected) await window.desktop.selectSource(id)
+      if (attempt !== sourceAttempt.current) return
       next = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 30 } },
         audio: false,
@@ -210,7 +215,7 @@ function App() {
       setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
     } catch (error) {
       next?.getTracks().forEach((t) => t.stop())
-      fail(error)
+      if (attempt === sourceAttempt.current) fail(error)
     } finally {
       if (attempt === sourceAttempt.current) setBusy(false)
     }
@@ -253,7 +258,8 @@ function App() {
         setStatus('No image on the clipboard. Capture with Win + Shift + S, then paste here.')
         return
       }
-      const image = await loadImage(data)
+      const url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
+      const image = await loadImage(url).finally(() => URL.revokeObjectURL(url))
       sourceAttempt.current++
       stopStream()
       setVideo(null)
@@ -365,7 +371,7 @@ function App() {
   useEffect(() => {
     window.desktop?.displays().then(setDisplays).catch(fail)
     const off = window.desktop?.onCapture((data) => {
-      void startCapture(data.sourceId, data.crop)
+      void startCapture(data.sourceId, data.crop, true)
     })
     const command = window.desktop?.onCommand((value) => {
       if (value === 'paste') void pasteScreenshot()

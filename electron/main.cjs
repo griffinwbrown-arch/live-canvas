@@ -21,10 +21,12 @@ const { InputBridge } = require('./input.cjs')
 const input = new InputBridge()
 let controlledSource = null,
   selectedSource = null,
+  captureGeneration = 0,
   controlGeneration = 0
 let main,
   overlay,
-  cropData,
+  overlayReady,
+  cropDisplayId,
   selectedId,
   prefs = {}
 const testing = process.argv.includes('--test')
@@ -80,25 +82,13 @@ function moveTo(id) {
   prefs.displayId = display.id
   savePrefs()
 }
-async function cropScreen(usePointer = false) {
-  if (overlay) return
-  const display = usePointer
-    ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    : screen.getAllDisplays().find((d) => String(d.id) === selectedSource?.display_id) ||
-      screen.getPrimaryDisplay()
-  const list = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: {
-      width: Math.round(display.size.width * display.scaleFactor),
-      height: Math.round(display.size.height * display.scaleFactor),
-    },
-  })
-  const source = list.find((s) => s.display_id === String(display.id))
-  if (!source || source.thumbnail.isEmpty()) throw Error('Could not capture this monitor.')
-  cropData = { image: source.thumbnail.toDataURL(), sourceId: source.id }
-  overlay = new BrowserWindow({
-    ...display.bounds,
+function prepareCropWindow() {
+  if (overlay) return overlayReady
+  const win = new BrowserWindow({
+    ...screen.getPrimaryDisplay().bounds,
     frame: false,
+    transparent: true,
+    hasShadow: false,
     skipTaskbar: true,
     alwaysOnTop: true,
     resizable: false,
@@ -111,16 +101,54 @@ async function cropScreen(usePointer = false) {
       sandbox: true,
     },
   })
-  overlay.setMenu(null)
-  overlay.once('ready-to-show', () => {
+  overlay = win
+  win.setMenu(null)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.webContents.on('render-process-gone', () => win.destroy())
+  win.on('closed', () => {
+    overlay = undefined
+    overlayReady = undefined
+    cropDisplayId = undefined
+  })
+  overlayReady = win.loadFile(path.join(__dirname, 'crop.html')).catch((error) => {
+    if (!win.isDestroyed()) win.destroy()
+    throw error
+  })
+  return overlayReady
+}
+async function cropScreen(usePointer = false) {
+  if (cropDisplayId !== undefined) return
+  const display = usePointer
+    ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+    : screen.getAllDisplays().find((d) => String(d.id) === selectedSource?.display_id) ||
+      screen.getPrimaryDisplay()
+  cropDisplayId = display.id
+  try {
+    await prepareCropWindow()
+    if (!overlay || cropDisplayId !== display.id) return
+    const bounds = overlay.getBounds()
+    if (Object.keys(bounds).some((key) => bounds[key] !== display.bounds[key]))
+      overlay.setBounds(display.bounds)
     overlay.show()
-    overlay.focus()
-  })
-  overlay.on('closed', () => {
-    overlay = null
-    cropData = null
-  })
-  await overlay.loadFile(path.join(__dirname, 'crop.html'))
+  } catch (error) {
+    cropDisplayId = undefined
+    throw error
+  }
+}
+function dismissCrop() {
+  cropDisplayId = undefined
+  overlay.hide()
+}
+async function selectCaptureSource(source, generation) {
+  if (generation !== captureGeneration) return false
+  controlGeneration++
+  controlledSource = null
+  await input.release()
+  if (generation !== captureGeneration) return false
+  selectedId = source.id
+  selectedSource = source
+  return true
 }
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 function pngFrom(data) {
@@ -173,6 +201,7 @@ app.whenReady().then(async () => {
   })
   main.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   main.webContents.on('will-navigate', (e) => e.preventDefault())
+  main.once('closed', () => overlay?.destroy())
   const handle = (name, fn) =>
     ipcMain.handle(name, (event, ...args) => {
       if (event.sender !== main.webContents || event.senderFrame !== main.webContents.mainFrame)
@@ -192,15 +221,12 @@ app.whenReady().then(async () => {
   handle('select-source', async (id) => {
     const type = typeof id === 'string' && id.split(':', 1)[0]
     if (type !== 'screen' && type !== 'window') throw Error('Source is no longer available.')
+    const generation = ++captureGeneration
     const source = (
       await desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
     ).find((s) => s.id === id)
     if (!source) throw Error('Source is no longer available.')
-    controlGeneration++
-    controlledSource = null
-    await input.release()
-    selectedId = id
-    selectedSource = source
+    if (!(await selectCaptureSource(source, generation))) throw Error('Capture selection changed.')
   })
   handle('set-control', async (id) => {
     const generation = ++controlGeneration
@@ -316,7 +342,7 @@ app.whenReady().then(async () => {
     for (const item of await clipboard.read()) {
       if (item.types.includes('image/png')) {
         const blob = await item.getType('image/png')
-        return nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer())).toDataURL()
+        return blob.size ? blob.arrayBuffer() : null
       }
     }
     return null
@@ -334,12 +360,16 @@ app.whenReady().then(async () => {
     await fs.promises.writeFile(result.filePath, png)
     return result.filePath
   })
-  ipcMain.handle('crop-ready', (e) => (e.sender === overlay?.webContents ? cropData?.image : null))
+  const isCropSender = (e) =>
+    cropDisplayId !== undefined &&
+    e.sender === overlay?.webContents &&
+    e.senderFrame === overlay.webContents.mainFrame &&
+    overlay.isVisible()
   ipcMain.on('crop-cancel', (e) => {
-    if (e.sender === overlay?.webContents) overlay.close()
+    if (isCropSender(e)) dismissCrop()
   })
-  ipcMain.on('crop-commit', (e, rect) => {
-    if (e.sender !== overlay?.webContents || !cropData) return
+  ipcMain.on('crop-commit', async (e, rect) => {
+    if (!isCropSender(e)) return
     if (
       !rect ||
       !['x', 'y', 'w', 'h'].every((k) => Number.isFinite(rect[k])) ||
@@ -351,11 +381,27 @@ app.whenReady().then(async () => {
       rect.y + rect.h > 1.001
     )
       return
-    const capture = { sourceId: cropData.sourceId, crop: rect }
-    overlay.close()
+    const displayId = cropDisplayId
+    const generation = ++captureGeneration
+    dismissCrop()
     main.show()
     main.focus()
-    main.webContents.send('capture', capture)
+    try {
+      const displays = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 0, height: 0 },
+      })
+      const source = displays.find((item) => item.display_id === String(displayId))
+      if (!source) throw Error('Could not capture this monitor.')
+      if (main.isDestroyed()) return
+      if (await selectCaptureSource(source, generation)) {
+        if (!main.isDestroyed())
+          main.webContents.send('capture', { sourceId: source.id, crop: rect })
+      }
+    } catch (error) {
+      if (!main.isDestroyed() && generation === captureGeneration)
+        main.webContents.send('command', { error: error.message })
+    }
   })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
@@ -386,9 +432,12 @@ app.whenReady().then(async () => {
     controlledSource = null
     void input.release().catch(() => {})
   })
-  if (!app.isPackaged && process.env.LIVE_CANVAS_DEV)
-    await main.loadURL(process.env.LIVE_CANVAS_DEV)
-  else await main.loadURL(APP_ORIGIN)
+  const loadingMain = main.loadURL(
+    !app.isPackaged && process.env.LIVE_CANVAS_DEV ? process.env.LIVE_CANVAS_DEV : APP_ORIGIN,
+  )
+  // Load the simple, hidden picker alongside the editor so the first shortcut can reuse it.
+  void prepareCropWindow().catch(() => {})
+  await loadingMain
   if (!testing) {
     const display =
       screen.getAllDisplays().find((d) => d.id === prefs.displayId) ||

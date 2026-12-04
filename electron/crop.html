@@ -9,18 +9,14 @@
       }
       body {
         margin: 0;
+        min-height: 100vh;
         overflow: hidden;
         cursor: crosshair;
-        background: #111;
+        background: #0001;
         font-family:
           Segoe UI,
           sans-serif;
         user-select: none;
-      }
-      img {
-        width: 100vw;
-        height: 100vh;
-        pointer-events: none;
       }
       #rect {
         position: fixed;
@@ -44,20 +40,24 @@
     </style>
   </head>
   <body>
-    <img id="screen" />
     <div id="rect"></div>
     <p>Drag to send a live crop to Live Canvas · Esc to cancel</p>
     <script>
       let start
       const rect = document.getElementById('rect')
-      window.crop.ready().then((data) => (document.getElementById('screen').src = data))
+      function resetSelection() {
+        if (start && document.body.hasPointerCapture(start.pointerId))
+          document.body.releasePointerCapture(start.pointerId)
+        start = null
+        rect.style.display = 'none'
+      }
       document.onpointerdown = (e) => {
-        if (e.button !== 0) return
-        start = { x: e.clientX, y: e.clientY }
+        if (e.button !== 0 || start) return
+        start = { x: e.clientX, y: e.clientY, pointerId: e.pointerId }
         document.body.setPointerCapture(e.pointerId)
       }
       document.onpointermove = (e) => {
-        if (!start) return
+        if (start?.pointerId !== e.pointerId) return
         Object.assign(rect.style, {
           display: 'block',
           left: Math.min(start.x, e.clientX) + 'px',
@@ -67,16 +67,13 @@
         })
       }
       document.onpointerup = (e) => {
-        if (!start) return
+        if (start?.pointerId !== e.pointerId) return
         const x = Math.max(0, Math.min(start.x, e.clientX)),
           y = Math.max(0, Math.min(start.y, e.clientY)),
           w = Math.min(innerWidth, Math.max(start.x, e.clientX)) - x,
           h = Math.min(innerHeight, Math.max(start.y, e.clientY)) - y
-        start = null
-        if (w < 12 || h < 12) {
-          rect.style.display = 'none'
-          return
-        }
+        resetSelection()
+        if (w < 12 || h < 12) return
         window.crop.commit({
           x: x / innerWidth,
           y: y / innerHeight,
@@ -84,8 +81,12 @@
           h: h / innerHeight,
         })
       }
+      document.onpointercancel = resetSelection
       document.onkeydown = (e) => {
-        if (e.key === 'Escape') window.crop.cancel()
+        if (e.key === 'Escape') {
+          resetSelection()
+          window.crop.cancel()
+        }
       }
     </script>
   </body>
