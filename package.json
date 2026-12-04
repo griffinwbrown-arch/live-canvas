@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "tsc --noEmit && vite build",
-    "start": "electron .",
+    "start": "node scripts/start.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:desktop": "node tests/desktop.mjs",
     "test:overlay": "node tests/capture-overlay.mjs && node tests/startup-capture.mjs",

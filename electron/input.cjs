@@ -10,15 +10,16 @@ class InputBridge {
   }
   start() {
     if (this.ready) return this.ready
+    if (process.platform !== 'win32')
+      return Promise.reject(Error('Pointer control is available on Windows.'))
     this.ready = new Promise((resolve, reject) => {
       const helper = app.isPackaged
-        ? path.join(process.resourcesPath, 'input', 'input-bridge.ps1')
-        : path.join(__dirname, 'input-bridge.ps1')
-      const child = (this.child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper],
-        { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
-      ))
+        ? path.join(process.resourcesPath, 'input', 'InputBridge.exe')
+        : path.join(__dirname, '../packaging/input/InputBridge.exe')
+      const child = (this.child = spawn(helper, [], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }))
       let output = '',
         errors = ''
       const timeout = setTimeout(() => {
@@ -36,7 +37,7 @@ class InputBridge {
           output = output.slice(end + 1)
           if (line === 'READY') {
             clearTimeout(timeout)
-            resolve()
+            resolve(child)
             continue
           }
           const [id, status, message] = line.split('\t'),
@@ -51,6 +52,7 @@ class InputBridge {
         }
       })
       const fail = (error) => {
+        if (this.child !== child) return
         clearTimeout(timeout)
         reject(error)
         this.ready = null
@@ -62,13 +64,24 @@ class InputBridge {
         this.pending.clear()
       }
       child.stdin.on('error', fail)
-      child.on('error', fail)
+      child.on('error', (error) => {
+        if (error.code === 'ENOENT') {
+          fail(
+            Error(
+              app.isPackaged
+                ? 'The installed pointer control helper is missing. Reinstall Live Canvas.'
+                : 'The pointer control helper is missing. Start Live Canvas with pnpm dev or pnpm start.',
+            ),
+          )
+        } else fail(error)
+      })
       child.on('exit', () => fail(Error(errors || 'Pointer control stopped.')))
     })
     return this.ready
   }
   async send(fields) {
-    await this.start()
+    const child = await this.start()
+    if (this.child !== child) throw Error('Pointer control stopped.')
     const id = String(++this.sequence)
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -76,7 +89,7 @@ class InputBridge {
         reject(Error('Pointer input timed out.'))
       }, 3000)
       this.pending.set(id, { resolve, reject, timeout })
-      this.child.stdin.write([id, ...fields].join('\t') + '\n')
+      child.stdin.write([id, ...fields].join('\t') + '\n')
     })
   }
   release() {

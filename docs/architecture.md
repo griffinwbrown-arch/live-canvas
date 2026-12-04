@@ -9,8 +9,8 @@ flowchart TD
   BG --> VIEW
   VIEW --> PNG[Composite PNG → clipboard / file]
   UI[Explicit screen-control mode] --> IPC[Validated main-frame IPC]
-  IPC --> PS[Hidden PowerShell + C# helper]
-  PS -->|Windows messages| OS
+  IPC --> NATIVE[Windows input helper]
+  NATIVE -->|Windows messages| OS
 ```
 
 ## Rendering and coordinates
@@ -33,7 +33,7 @@ The region picker is a preloaded transparent window placed over the target monit
 
 Selecting a new region on the monitor already playing in the editor reuses the live stream when the verified monitor source is still current. Selecting a different monitor or reselecting after a display change requests a new stream.
 
-`electron/input.cjs` runs a hidden PowerShell helper that compiles `InputBridge.cs` using Windows APIs. Source input is enabled explicitly. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
+`electron/input.cjs` starts the precompiled Windows input helper when the user enables source control. Development and packaging build the helper from `InputBridge.cs` before launch. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
 
 Native Windows message forwarding is not a general remote-control solution. Scrolling and application compatibility remain limitations. No global input hooks, mouse-pointer warping, or security-prompt control are implemented.
 

@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildInput } from './build-input.mjs'
+await buildInput()
 const root = new URL('../', import.meta.url)
 const target = new URL('packaging/app/', root)
 await fs.mkdir(target, { recursive: true })

@@ -5,6 +5,16 @@ namespace LiveCanvas {
   public static class InputBridge {
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; public Point(int x, int y) { X=x; Y=y; } }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Message {
+      public IntPtr Window;
+      public uint Id;
+      public UIntPtr WParam;
+      public IntPtr LParam;
+      public uint Time;
+      public Point Cursor;
+      public uint Private;
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool PeekMessage(out Message message, IntPtr hwnd, uint first, uint last, uint options);
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr parent, Point point, uint flags);
@@ -128,8 +138,11 @@ namespace LiveCanvas {
         if(dx!=0)Wheel(target,dx,Mask(buttons,mods),point,true);
       }
     }
-    public static void Run() {
+    [STAThread]
+    public static void Main() {
       SetThreadDpiAwarenessContext(new IntPtr(-4));
+      // The standalone thread needs its own Win32 input queue before it can attach to the foreground thread.
+      Message message; PeekMessage(out message,IntPtr.Zero,0,0,0);
       Console.WriteLine("READY"); Console.Out.Flush();
       string line;
       try { while((line=Console.ReadLine())!=null) { string[] a=line.Split('\t'); if(a.Length<2)continue; try { Process(a); Console.WriteLine(a[0]+"\tOK"); } catch(Exception e) { Console.WriteLine(a[0]+"\tERR\t"+e.Message.Replace('\t',' ').Replace('\n',' ')); } Console.Out.Flush(); } }

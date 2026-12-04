@@ -4,6 +4,8 @@
 
 Use Windows, Node.js 22.12 or newer, and pnpm 11.19.0. Install dependencies with `pnpm install --frozen-lockfile`, then run `pnpm dev`. Local development does not require a tldraw production key.
 
+`pnpm dev`, `pnpm start`, and `pnpm package:win` compile the native input helper with the Windows .NET Framework C# compiler. The build reuses the executable in `packaging/input/` until the helper source or build script changes. The installed app ships the precompiled helper.
+
 After installing dependencies, the optional `Launch Live Canvas.vbs` launcher starts the development app without a terminal window.
 
 ## Windows executable
@@ -27,7 +29,7 @@ pnpm check             # formatting, TypeScript, geometry and configuration test
 pnpm build             # production renderer
 pnpm test:ui           # Windows UI tests with a synthetic source
 pnpm test:overlay      # native capture overlay; may briefly show your desktop locally
-pnpm test:pointer      # native input compatibility; scrolling is a known failure
+pnpm test:pointer      # native click, drag, wheel, and typing in a Windows fixture
 pnpm test:packaged     # requires a packaged app and a valid production license
 pnpm demo:chrome      # refresh toolbar and attribution assets for the demos
 ```
@@ -45,3 +47,5 @@ Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility, sc
 Run `node scripts/benchmark-capture.mjs` on Windows to compare native region capture latency, with the same optional checkout path. It places a generated fixture over the primary display and alternates two regions. It measures picker visibility and how long it takes the editor to apply the view after each selection. It reports the first run and the median of the next five, including monitor lookup and the time to start any new video stream. The script does not save capture frames.
 
 Run `node scripts/benchmark-ink.mjs` to time small PNG snips from a synthetic board with 3,600 offscreen strokes and seven nearby annotations. The optional checkout path works here too. The runner separates SVG time from the complete save time and times a snip from an empty part of the board. On a checkout with ink filtering, it compares PNGs with and without filtering for mixed annotations and for a labeled frame. The PNGs go into `test-results`.
+
+Run `node scripts/benchmark-pointer.mjs` to time first-time and repeat pointer-control activation in five Electron launches. It selects a synthetic window and measures the renderer-to-helper request. The script accepts the optional checkout path and sends no mouse or keyboard events.

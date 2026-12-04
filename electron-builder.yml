@@ -6,14 +6,13 @@ directories:
 files:
   - dist/**/*
   - electron/**/*
+  - '!electron/InputBridge.cs'
   - package.json
 asar: true
 electronDist: node_modules/electron/dist
 extraResources:
-  - from: electron/input-bridge.ps1
-    to: input/input-bridge.ps1
-  - from: electron/InputBridge.cs
-    to: input/InputBridge.cs
+  - from: packaging/input/InputBridge.exe
+    to: input/InputBridge.exe
 win:
   target:
     - target: nsis

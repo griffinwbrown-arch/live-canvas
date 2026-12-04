@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createServer } from 'vite'
 import electron from 'electron'
-const server = await createServer()
+import { buildInput } from './build-input.mjs'
+const [server] = await Promise.all([createServer(), buildInput()])
 await server.listen()
 const child = spawn(electron, ['.'], {
   stdio: 'inherit',

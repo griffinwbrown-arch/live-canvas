@@ -3,6 +3,8 @@ import { createServer } from 'vite'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { findEditorWindow } from '../scripts/editor-window.mjs'
+import { buildInput } from '../scripts/build-input.mjs'
+await buildInput()
 const server = await createServer({ server: { port: 18434 }, cacheDir: '.vite-pointer' })
 await server.listen()
 const app = await electron.launch({
@@ -24,6 +26,8 @@ try {
       width: 800,
       height: 600,
       frame: false,
+      // Chromium routes wheel messages by screen position. Keep the fixture unobstructed.
+      alwaysOnTop: true,
       show: false,
       webPreferences: {
         nodeIntegration: false,
@@ -37,7 +41,8 @@ try {
           `<!doctype html><title>Pointer test source</title><style>body{margin:0;background:#e0ede6;font:20px Segoe UI;color:#193c30}h1{margin:35px}input{position:absolute;left:160px;top:140px;width:300px;height:50px;font-size:22px}#drag{position:absolute;left:160px;top:270px;width:180px;height:90px;background:#accac0;padding:15px}#scroll{position:absolute;left:430px;top:270px;width:280px;height:230px;overflow:auto;background:white}#scroll div{height:1600px;padding:20px}</style><h1>Pointer control test</h1><input placeholder="Click and type here"><div id="drag">Drag here</div><div id="scroll"><div>Scroll this panel</div></div><script>window.events=[];for(const type of ['mousedown','mouseup','mousemove','dblclick','contextmenu','wheel','keydown','keyup'])document.addEventListener(type,e=>{events.push({type,x:e.clientX,y:e.clientY,buttons:e.buttons,key:e.key,deltaY:e.deltaY});if(type==='contextmenu')e.preventDefault()});document.querySelector('#drag').addEventListener('mousedown',()=>window.dragging=true);document.addEventListener('mouseup',()=>window.dragging=false);</script>`,
         ),
     )
-    w.showInactive()
+    w.show()
+    w.focus()
   })
   const fixture = await fixtureOpened
   await page.getByRole('button', { name: 'Choose screen', exact: true }).click()
@@ -93,13 +98,13 @@ try {
   await page.mouse.move(p.x, p.y)
   await page.mouse.wheel(0, 300)
   await page.waitForTimeout(500)
-  console.log(
-    'Scroll diagnostic',
-    await fixture.evaluate(() => ({
+  console.log('Scroll diagnostic', {
+    controllerStatus: await page.getByRole('status').textContent(),
+    ...(await fixture.evaluate(() => ({
       events: events.slice(-5),
       scroll: document.querySelector('#scroll').scrollTop,
-    })),
-  )
+    }))),
+  })
   await fixture.waitForFunction(() => document.querySelector('#scroll').scrollTop > 0)
   for (let i = 0; i < 5; i++) {
     const before = await fixture.locator('#scroll').evaluate((el) => el.scrollTop)
