@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Box, Editor, Tldraw } from 'tldraw'
 import { getAssetUrlsByImport } from '@tldraw/assets/imports.vite'
@@ -46,8 +46,10 @@ const loadImage = (src: string) =>
 function App() {
   const editor = useRef<Editor | null>(null)
   const stage = useRef<HTMLDivElement>(null)
-  const background = useRef<HTMLCanvasElement>(null)
-  const media = useRef<HTMLVideoElement | HTMLImageElement | null>(null)
+  const liveLayer = useRef<HTMLDivElement>(null)
+  const stillLayer = useRef<HTMLDivElement>(null)
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null)
+  const [still, setStill] = useState<HTMLCanvasElement | HTMLImageElement | null>(null)
   const stream = useRef<MediaStream | null>(null)
   const [size, setSize] = useState({ w: 1600, h: 900 })
   const [crop, setCrop] = useState<CaptureRect>({ ...FULL })
@@ -71,7 +73,6 @@ function App() {
   const [ready, setReady] = useState(false)
   const sourceAttempt = useRef(0)
   const sourceId = useRef('')
-  const frozenFrame = useRef<HTMLCanvasElement | null>(null)
   const [navigation, setNavigation] = useState<{ x: number; y: number; z: number } | null>(null)
   useLayoutEffect(() => {
     setNavigation(null)
@@ -85,8 +86,9 @@ function App() {
     fit,
     navigation,
   )
-  const state = useRef({ mode, crop, size, view })
-  state.current = { mode, crop, size, view }
+  const picture = mode === 'live' ? video : mode === 'blank' ? null : still
+  const state = useRef({ mode, crop, size, view, picture })
+  state.current = { mode, crop, size, view, picture }
   const navigate = (
     scale: number,
     from?: { x: number; y: number },
@@ -127,51 +129,32 @@ function App() {
     })
     stream.current = null
   }
-  const paint = useCallback(() => {
-    const target = background.current
-    if (!target) return
-    const s = state.current
-    const b = s.view.page
-    const w = Math.max(1, Math.round(b.w)),
-      h = Math.max(1, Math.round(b.h))
-    if (target.width !== w) target.width = w
-    if (target.height !== h) target.height = h
-    const ctx = target.getContext('2d')!
-    ctx.fillStyle = '#fff'
-    ctx.fillRect(0, 0, w, h)
-    const source = s.mode === 'frozen' ? frozenFrame.current : media.current
-    const c = s.view.source
-    if (
-      s.mode !== 'blank' &&
-      source &&
-      (!(source instanceof HTMLVideoElement) || source.readyState >= 2)
-    )
-      ctx.drawImage(source, c.x, c.y, c.w, c.h, c.x - b.x, c.y - b.y, c.w, c.h)
-  }, [])
-  useEffect(() => {
-    let id = 0,
-      lastTime = -1
-    const tick = () => {
-      const v = media.current
-      if (
-        state.current.mode === 'live' &&
-        v instanceof HTMLVideoElement &&
-        v.currentTime !== lastTime
-      ) {
-        lastTime = v.currentTime
-        paint()
-      }
-      id = requestAnimationFrame(tick)
-    }
-    id = requestAnimationFrame(tick)
-    return () => {
-      cancelAnimationFrame(id)
+  useEffect(
+    () => () => {
+      sourceAttempt.current++
       stopStream()
-    }
-  }, [paint])
+    },
+    [],
+  )
+  // Let the browser present the video directly. React updates the clip and transform on view changes.
   useLayoutEffect(() => {
-    paint()
-  }, [mode, crop, size, area, fit, navigation, paint])
+    if (video) liveLayer.current?.append(video)
+    return () => video?.remove()
+  }, [video])
+  useLayoutEffect(() => {
+    if (still) stillLayer.current?.append(still)
+    return () => still?.remove()
+  }, [still])
+  useLayoutEffect(() => {
+    if (mode !== 'live' || !video) return
+    const syncSize = () => {
+      const { videoWidth: w, videoHeight: h } = video
+      if (w && h) setSize((size) => (size.w === w && size.h === h ? size : { w, h }))
+    }
+    video.addEventListener('resize', syncSize)
+    syncSize()
+    return () => video.removeEventListener('resize', syncSize)
+  }, [mode, video])
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) =>
       setArea({ width: entry.contentRect.width, height: entry.contentRect.height }),
@@ -199,6 +182,7 @@ function App() {
       })
       const video = document.createElement('video')
       video.muted = true
+      video.playsInline = true
       video.srcObject = next
       await video.play()
       if (attempt !== sourceAttempt.current) {
@@ -206,15 +190,17 @@ function App() {
         return
       }
       stopStream()
-      media.current = video
+      setVideo(video)
+      setStill(null)
       stream.current = next
       sourceId.current = id || ''
       const track = next.getVideoTracks()[0]
       track.onended = () => {
-        freezeFrame()
+        if (state.current.mode !== 'frozen') freezeFrame(video)
+        stopStream()
+        setVideo(null)
         setMode('frozen')
         setStatus('Screen sharing ended. The last frame and your ink are still available.')
-        stream.current = null
       }
       setSize({ w: video.videoWidth, h: video.videoHeight })
       setCrop(nextCrop)
@@ -229,21 +215,23 @@ function App() {
       if (attempt === sourceAttempt.current) setBusy(false)
     }
   }
-  function freezeFrame() {
-    const src = media.current
-    if (!src) return
+  function freezeFrame(source: HTMLVideoElement) {
     const c = document.createElement('canvas')
-    c.width = state.current.size.w
-    c.height = state.current.size.h
-    c.getContext('2d')!.drawImage(src, 0, 0, c.width, c.height)
-    frozenFrame.current = c
+    c.width = source.videoWidth
+    c.height = source.videoHeight
+    c.getContext('2d')!.drawImage(source, 0, 0)
+    setSize((size) =>
+      size.w === c.width && size.h === c.height ? size : { w: c.width, h: c.height },
+    )
+    setStill(c)
   }
   function toggleFreeze() {
-    if (mode === 'live') {
-      freezeFrame()
+    if (mode === 'live' && video) {
+      freezeFrame(video)
       setMode('frozen')
       setStatus('Frozen. Your source can keep changing while you draw.')
     } else if (stream.current?.active) {
+      setStill(null)
       setMode('live')
       setStatus('Live picture resumed. Ink stays in place.')
     }
@@ -268,7 +256,8 @@ function App() {
       const image = await loadImage(data)
       sourceAttempt.current++
       stopStream()
-      media.current = image
+      setVideo(null)
+      setStill(image)
       setSize({ w: image.naturalWidth, h: image.naturalHeight })
       setCrop({ ...FULL })
       setMode('image')
@@ -281,22 +270,24 @@ function App() {
   function whiteboard() {
     sourceAttempt.current++
     stopStream()
-    media.current = null
-    frozenFrame.current = null
+    setVideo(null)
+    setStill(null)
     setMode('blank')
     setLabel('Whiteboard')
     setStatus('Blank canvas. Your existing ink is still here.')
   }
   async function composite() {
     // Snapshot the live frame before awaiting the ink export, so both exports use one background frame.
-    paint()
-    const bg = background.current!
-    const b = state.current.view.page
+    const { picture, view } = state.current
+    const { page: b, source: c } = view
     const output = document.createElement('canvas')
-    output.width = bg.width
-    output.height = bg.height
+    output.width = Math.max(1, Math.round(b.w))
+    output.height = Math.max(1, Math.round(b.h))
     const ctx = output.getContext('2d')!
-    ctx.drawImage(bg, 0, 0)
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, output.width, output.height)
+    if (picture && (!(picture instanceof HTMLVideoElement) || picture.readyState >= 2))
+      ctx.drawImage(picture, c.x, c.y, c.w, c.h, c.x - b.x, c.y - b.y, c.w, c.h)
     const ed = editor.current!
     const ids = [...ed.getCurrentPageShapeIds()]
     if (ids.length) {
@@ -419,7 +410,23 @@ function App() {
     <div className="app">
       <div className="stage" ref={stage}>
         <div className="surface">
-          <canvas ref={background} className="picture" aria-label="Captured screen background" />
+          <div
+            className="picture"
+            role="img"
+            aria-label="Captured screen background"
+            hidden={!picture}
+            style={
+              {
+                ...view.pointerFrame,
+                '--picture-width': `${size.w}px`,
+                '--picture-height': `${size.h}px`,
+                '--picture-transform': `translate(${-view.pointerCrop.x * size.w * view.zoom}px, ${-view.pointerCrop.y * size.h * view.zoom}px) scale(${view.zoom})`,
+              } as React.CSSProperties
+            }
+          >
+            <div ref={liveLayer} hidden={mode !== 'live'} />
+            <div ref={stillLayer} hidden={mode === 'live'} />
+          </div>
           <Tldraw
             assetUrls={assetUrls}
             licenseKey={import.meta.env.VITE_TLDRAW_LICENSE_KEY || undefined}

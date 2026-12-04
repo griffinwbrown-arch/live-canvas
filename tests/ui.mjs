@@ -27,6 +27,22 @@ const shot = async (name) => {
   )
   await fs.writeFile(`test-results/${name}.png`, Buffer.from(data, 'base64'))
 }
+const displayedPixel = (x, y) =>
+  app.evaluate(
+    async ({ BrowserWindow }, { x, y }) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(
+        { x, y, width: 1, height: 1 },
+        { stayAwake: true },
+      )
+      return [...image.getBitmap().subarray(0, 3)].reverse()
+    },
+    { x, y },
+  )
+const assertPixel = (actual, expected) =>
+  assert.ok(
+    expected.every((channel, index) => Math.abs(channel - actual[index]) <= 5),
+    `Expected ${expected.join(', ')} at the sample point, got ${actual.join(', ')}`,
+  )
 const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
 try {
   await fs.mkdir('test-results', { recursive: true })
@@ -147,6 +163,8 @@ try {
       x.fillRect(150, 405, 1300, 320)
       x.fillStyle = '#7a98b7'
       x.fillRect(150, 710, 1300, 15)
+      x.fillStyle = window.recoloredTestSource ? '#24a155' : '#aa4938'
+      x.fillRect(100, 350, 170, 300)
       x.fillStyle = `rgb(${count++ % 255},80,110)`
       x.fillRect(1500, 840, 60, 20)
       requestAnimationFrame(draw)
@@ -160,6 +178,34 @@ try {
   await shot('ui-source-picker')
   await page.locator('.source-grid button').first().click()
   await page.locator('.mode-button.live').waitFor()
+  const video = page.locator('.picture video')
+  const [oldColor, newColor] = [
+    [170, 73, 56],
+    [36, 161, 85],
+  ]
+  await video.evaluate(
+    (element) => new Promise((resolve) => element.requestVideoFrameCallback(resolve)),
+  )
+  assertPixel(await displayedPixel(150, 450), oldColor)
+  await bar.getByRole('button', { name: 'Freeze', exact: true }).click()
+  await bar.getByRole('button', { name: 'Resume', exact: true }).waitFor()
+  await page.evaluate(() => {
+    window.recoloredTestSource = true
+  })
+  assertPixel(await displayedPixel(150, 450), oldColor)
+  await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
+  await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
+  const exported = await app.evaluate(({ nativeImage }) => {
+    const image = nativeImage.createFromDataURL(globalThis.copiedCanvas)
+    const pixel = (image.getSize().width * 450 + 160) * 4
+    return [...image.getBitmap().subarray(pixel, pixel + 3)].reverse()
+  })
+  assertPixel(exported, oldColor)
+  await bar.getByRole('button', { name: 'Resume', exact: true }).click()
+  await video.evaluate(
+    (element) => new Promise((resolve) => element.requestVideoFrameCallback(resolve)),
+  )
+  assertPixel(await displayedPixel(150, 450), newColor)
   await bar.getByRole('button', { name: 'Clear', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 0)
   await bar.getByRole('button', { name: 'Pen', exact: true }).click()
@@ -212,6 +258,7 @@ try {
   const zoom = async () => parseInt(await zoomLabel.innerText())
   const cropZoom = await zoom()
   assert.ok(cropZoom > 150)
+  assertPixel(await displayedPixel(150, 580), [204, 217, 230])
   const cropShape = await shape.boundingBox()
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
   const larger = await shape.boundingBox()
@@ -237,6 +284,7 @@ try {
   await touch('touchEnd', [])
   await page.waitForTimeout(100)
   assert.equal(await zoom(), 100, 'Pinch out from a crop must reveal the full source')
+  assertPixel(await displayedPixel(150, 450), newColor)
   assert.equal(await page.locator('.tl-shape').count(), 1, 'Touch navigation must not draw ink')
   assert.equal(await app.evaluate(() => globalThis.pointerCount || 0), countBeforeTouch)
   await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
@@ -355,6 +403,9 @@ try {
       collapsedQuickActions: true,
       sourcePointerMapping: true,
       liveAnnotationDrag: true,
+      livePictureCrop: true,
+      liveFreezeAndResume: true,
+      frozenPictureExport: true,
       pinchZoom: true,
       cropZoomReset: true,
       inkZoomAlignment: true,

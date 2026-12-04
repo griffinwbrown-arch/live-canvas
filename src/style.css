@@ -56,10 +56,15 @@ button:hover:not(:disabled) {
 }
 .picture {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  overflow: hidden;
   pointer-events: none;
+}
+.picture :is(video, img, canvas) {
+  display: block;
+  width: var(--picture-width);
+  height: var(--picture-height);
+  transform: var(--picture-transform);
+  transform-origin: top left;
 }
 .surface .tl-container {
   position: absolute;

@@ -4,7 +4,7 @@ Live Canvas is a local Electron app with a React/tldraw renderer and an optional
 
 ```mermaid
 flowchart TD
-  OS[Windows screen / window] -->|getDisplayMedia video stream| BG[Background canvas]
+  OS[Windows screen / window] -->|getDisplayMedia video stream| BG[Clipped video background]
   TL[tldraw annotations] --> VIEW[Shared source-space camera]
   BG --> VIEW
   VIEW --> PNG[Composite PNG → clipboard / file]
@@ -15,7 +15,7 @@ flowchart TD
 
 ## Rendering and coordinates
 
-Capture runs at a requested maximum of 30 fps. A video element feeds a background canvas. Frames are not inserted into React state or the tldraw document store. The frame loop paints only when the video timestamp changes.
+Capture runs at a requested maximum of 30 fps. Chromium presents the video directly beneath the annotations. React updates the CSS clip and transform when the view changes. Freeze and export sample the source into a canvas on demand.
 
 `src/geometry.mjs` is the coordinate authority. It calculates the source rectangle, visible page, zoom, and remote-input mapping. tldraw's camera and the background use the same source-space coordinates. Navigation expands beyond a crop without moving the stored annotations. Exports snapshot the background and render ink over the same visible bounds.
 
