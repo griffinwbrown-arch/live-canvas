@@ -19,6 +19,8 @@ Capture runs at a requested maximum of 30 fps. Chromium presents the video direc
 
 `src/geometry.mjs` is the coordinate authority. It calculates the source rectangle, visible page, zoom, and remote-input mapping. tldraw's camera and the background use the same source-space coordinates. Navigation expands beyond a crop without moving the stored annotations. Exports snapshot the background and render ink over the same visible bounds.
 
+The renderer transfers the composited bitmap to a dedicated PNG worker. On desktop, Save opens the file picker while the worker encodes the image. The main process writes the validated PNG to the path selected in that dialog.
+
 `src/useViewGestures.ts` reserves touch for view navigation. Pen/mouse input remains available to tldraw or explicit source control. UI controls are excluded from gestures.
 
 ## Native boundaries

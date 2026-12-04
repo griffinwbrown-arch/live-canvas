@@ -24,7 +24,8 @@ interface Window {
     onWindowState(fn: (value: { fullscreen: boolean }) => void): () => void
     cropScreen(): Promise<void>
     copy(data: ArrayBuffer): Promise<boolean>
-    save(data: ArrayBuffer): Promise<string | null>
+    chooseSaveFile(): Promise<{ token: number; name: string } | null>
+    save(token: number, data: ArrayBuffer | null): Promise<void>
     clipboardImage(): Promise<ArrayBuffer | null>
     onCapture(fn: (data: { sourceId: string; crop: CaptureRect }) => void): () => void
     onCommand(fn: (command: string | { error: string }) => void): () => void

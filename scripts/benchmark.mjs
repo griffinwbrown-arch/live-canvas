@@ -7,6 +7,7 @@ import { findEditorWindow } from './editor-window.mjs'
 
 const root = path.resolve(process.argv[2] || '.')
 const profileExport = process.env.LIVE_CANVAS_PROFILE_EXPORT === '1'
+const hiddenExport = process.env.LIVE_CANVAS_HIDDEN_EXPORT === '1'
 process.chdir(root)
 const outputDirectory = path.join(root, 'test-results')
 await mkdir(outputDirectory, { recursive: true })
@@ -19,8 +20,20 @@ let app
 
 function report(workload, samples) {
   const sorted = [...samples].sort((a, b) => a - b)
-  const median = sorted[Math.floor(sorted.length / 2)]
+  const mid = Math.floor(sorted.length / 2)
+  const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
   return { workload, medianMs: +median.toFixed(1), samplesMs: samples.map((n) => +n.toFixed(1)) }
+}
+
+function reportPrompt(workload, samples) {
+  const result = report(workload, samples)
+  // The renderer and main process can round the same Windows clock tick differently.
+  const withResolution = (ms) => (ms < 2 ? '<2' : ms)
+  return {
+    ...result,
+    medianMs: withResolution(result.medianMs),
+    samplesMs: result.samplesMs.map(withResolution),
+  }
 }
 
 try {
@@ -57,6 +70,7 @@ try {
       }
       let saveCount = 0
       dialog.showSaveDialog = async () => {
+        globalThis.lastBenchmarkDialogAt = Date.now()
         globalThis.lastBenchmarkPngPath = `${outputPath}/benchmark-${++saveCount}.png`
         return { canceled: false, filePath: globalThis.lastBenchmarkPngPath }
       }
@@ -88,12 +102,29 @@ try {
           ...args,
         )
       }
+      const postMessage = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (value, ...args) {
+        if (value instanceof ImageBitmap) {
+          const start = performance.now()
+          stats.composeMs = start - stats.start
+          this.addEventListener(
+            'message',
+            () => {
+              stats.encodeMs = performance.now() - start
+            },
+            { once: true },
+          )
+        }
+        return postMessage.call(this, value, ...args)
+      }
     }
     document.addEventListener(
       'pointerup',
       (e) => {
-        if (e.target.closest('.selection-layer,.save-button,.source-grid'))
+        if (e.target.closest('.selection-layer,.save-button,.source-grid')) {
           stats.start = performance.now()
+          stats.startedAt = Date.now()
+        }
       },
       true,
     )
@@ -144,7 +175,7 @@ try {
       (entry) => entry.name === 'TaskDuration',
     ).value
   const live = []
-  for (let i = 0; i < (profileExport ? 0 : 3); i++) {
+  for (let i = 0; i < (profileExport || hiddenExport ? 0 : 3); i++) {
     const taskStart = await tasks()
     const playback = await page.evaluate(async () => {
       const stats = window.benchmark
@@ -172,27 +203,56 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 8)
   const snipSamples = []
   const fullSamples = []
+  const snipPrompts = []
+  const fullPrompts = []
   const snipStages = []
   const fullStages = []
-  for (let i = 0; i < 6; i++) {
-    for (const [samples, trigger] of [
-      [
-        snipSamples,
-        async () => {
-          await bar.getByRole('button', { name: 'Save options' }).click()
-          await page.getByRole('button', { name: 'Save snip' }).click()
-          await page.mouse.move(viewport.w * 0.43, viewport.h * 0.45)
-          await page.mouse.down()
-          await page.mouse.move(viewport.w * 0.48, viewport.h * 0.49)
-          await page.mouse.up()
-        },
-      ],
-      [fullSamples, () => page.locator('.save-button').click()],
-    ]) {
+  const workloads = hiddenExport
+    ? [
+        [
+          fullSamples,
+          () =>
+            page.evaluate(() => {
+              window.benchmark.start = performance.now()
+              window.benchmark.startedAt = Date.now()
+              document.querySelector('.save-button').click()
+            }),
+        ],
+      ]
+    : [
+        [
+          snipSamples,
+          async () => {
+            await bar.getByRole('button', { name: 'Save options' }).click()
+            await page.getByRole('button', { name: 'Save snip' }).click()
+            await page.mouse.move(viewport.w * 0.43, viewport.h * 0.45)
+            await page.mouse.down()
+            await page.mouse.move(viewport.w * 0.48, viewport.h * 0.49)
+            await page.mouse.up()
+          },
+        ],
+        [fullSamples, () => page.locator('.save-button').click()],
+      ]
+  if (hiddenExport) {
+    const visible = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find((item) => item.getTitle() === 'Live Canvas')
+      win.hide()
+      return win.isVisible()
+    })
+    assert.equal(visible, false, 'The native editor must be hidden for this export workload')
+  }
+  for (let i = 0; i < (hiddenExport ? 3 : 6); i++) {
+    for (const [samples, trigger] of workloads) {
       const next = 2 + snipSamples.length + fullSamples.length
       await trigger()
-      await page.waitForFunction((count) => window.benchmark.measurements.length === count, next)
+      await page.waitForFunction((count) => window.benchmark.measurements.length === count, next, {
+        polling: 20,
+      })
       samples.push(await page.evaluate(() => window.benchmark.measurements.at(-1)))
+      const startedAt = await page.evaluate(() => window.benchmark.startedAt)
+      const promptAt = await app.evaluate(() => globalThis.lastBenchmarkDialogAt)
+      const prompts = samples === snipSamples ? snipPrompts : fullPrompts
+      prompts.push(promptAt - startedAt)
       const size = await app.evaluate(({ nativeImage }) =>
         nativeImage.createFromPath(globalThis.lastBenchmarkPngPath).getSize(),
       )
@@ -212,10 +272,23 @@ try {
   console.log(
     JSON.stringify({ root, startupMs: +startup.toFixed(1), captureMs: +capture.toFixed(1), live }),
   )
+  if (!hiddenExport) {
+    console.log(
+      JSON.stringify(report('4K source, 5% by 4% snip, 8 pen strokes', snipSamples.slice(1))),
+    )
+    console.log(
+      JSON.stringify(
+        reportPrompt('4K source, snip, time to save dialog request', snipPrompts.slice(1)),
+      ),
+    )
+  }
+  const fullLabel = hiddenExport
+    ? '4K source, full export, hidden editor'
+    : '4K source, full export, 8 pen strokes'
+  console.log(JSON.stringify(report(fullLabel, fullSamples.slice(1))))
   console.log(
-    JSON.stringify(report('4K source, 5% by 4% snip, 8 pen strokes', snipSamples.slice(1))),
+    JSON.stringify(reportPrompt(`${fullLabel}, time to save dialog request`, fullPrompts.slice(1))),
   )
-  console.log(JSON.stringify(report('4K source, full export, 8 pen strokes', fullSamples.slice(1))))
   if (profileExport) {
     for (const [workload, stages] of [
       ['snip', snipStages],

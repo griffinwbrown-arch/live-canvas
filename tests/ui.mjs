@@ -65,7 +65,8 @@ try {
         'image/png': new Blob([globalThis.copiedCanvas], { type: 'image/png' }),
       }),
     ]
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+    dialog.showSaveDialog = async () =>
+      globalThis.cancelSave ? { canceled: true } : { canceled: false, filePath }
     ipcMain.removeHandler('sources')
     const testSource = { id: 'screen:test', name: 'Reference window', displayId: '1' }
     const gate = new Promise((resolve) => {
@@ -93,6 +94,14 @@ try {
     })
   }, snipPath)
   await page.waitForSelector('.tl-canvas')
+  await page.evaluate(() => {
+    window.pngWorkerJobs = 0
+    const send = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (value, ...args) {
+      if (value instanceof ImageBitmap) window.pngWorkerJobs++
+      return send.call(this, value, ...args)
+    }
+  })
   const viewport = await page.evaluate(() => ({ w: innerWidth, h: innerHeight }))
   assert.deepEqual(
     await page.locator('.surface').evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight })),
@@ -112,6 +121,7 @@ try {
   await bar.getByRole('button', { name: 'Copy image', exact: true }).click()
   await page.getByRole('status').filter({ hasText: 'Copied picture' }).waitFor()
   const before = await app.evaluate(() => Buffer.from(globalThis.copiedCanvas).toString('base64'))
+  assert.equal(await page.evaluate(() => window.pngWorkerJobs), 1)
   await bar.getByRole('button', { name: 'Clear', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.tl-shape').length === 0)
   await bar.getByRole('button', { name: 'Undo', exact: true }).click()
@@ -258,6 +268,19 @@ try {
   assert.equal(snip.height, Math.round((55 * 900) / viewport.h))
   assertPixel(snip.background, [228, 235, 243])
   assert.ok(snip.inkPixels > 80, 'The PNG snip must retain ink through its selected region')
+  const savedSnip = await fs.readFile(snipPath)
+  await app.evaluate(() => {
+    globalThis.cancelSave = true
+  })
+  await page.locator('.save-button').click()
+  await page.getByRole('status').filter({ hasText: 'Save canceled' }).waitFor()
+  assert.ok(
+    (await fs.readFile(snipPath)).equals(savedSnip),
+    'Canceling the file dialog must preserve the existing file',
+  )
+  await app.evaluate(() => {
+    globalThis.cancelSave = false
+  })
   await bar.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: 'Fit', exact: true }).click()
   await page.keyboard.press('Escape')

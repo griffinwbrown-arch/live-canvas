@@ -29,6 +29,9 @@ let main,
   cropDisplayId,
   selectedId,
   prefs = {}
+let saveToken = 0,
+  saveDialogOpen = false,
+  saveDestination = null
 const testing = process.argv.includes('--test')
 const { loadOrigin } = require('./runtime-config.cjs')
 const APP_ORIGIN = loadOrigin()
@@ -346,18 +349,32 @@ app.whenReady().then(async () => {
     }
     return null
   })
-  handle('save-image', async (data) => {
-    const png = pngFrom(data)
-    const result = await dialog.showSaveDialog(main, {
-      defaultPath: path.join(
-        app.getPath('pictures'),
-        `Live Canvas ${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
-      ),
-      filters: [{ name: 'PNG image', extensions: ['png'] }],
-    })
-    if (result.canceled || !result.filePath) return null
-    await fs.promises.writeFile(result.filePath, png)
-    return result.filePath
+  handle('choose-save-file', async () => {
+    if (saveDialogOpen) throw Error('The save dialog is already open.')
+    const token = ++saveToken
+    saveDialogOpen = true
+    saveDestination = null
+    try {
+      const result = await dialog.showSaveDialog(main, {
+        defaultPath: path.join(
+          app.getPath('pictures'),
+          `Live Canvas ${new Date().toISOString().replace(/[:.]/g, '-')}.png`,
+        ),
+        filters: [{ name: 'PNG image', extensions: ['png'] }],
+      })
+      if (token !== saveToken || result.canceled || !result.filePath) return null
+      saveDestination = { token, filePath: result.filePath }
+      return { token, name: path.basename(result.filePath) }
+    } finally {
+      saveDialogOpen = false
+    }
+  })
+  handle('save-image', async (token, data) => {
+    if (!saveDestination || token !== saveDestination.token)
+      throw Error('Choose a save location before saving the image.')
+    const { filePath } = saveDestination
+    saveDestination = null
+    if (data !== null) await fs.promises.writeFile(filePath, pngFrom(data))
   })
   const isCropSender = (e) =>
     cropDisplayId !== undefined &&
@@ -427,6 +444,8 @@ app.whenReady().then(async () => {
   )
   main.setMenuBarVisibility(false)
   main.webContents.on('render-process-gone', () => {
+    saveToken++
+    saveDestination = null
     controlGeneration++
     controlledSource = null
     void input.release().catch(() => {})

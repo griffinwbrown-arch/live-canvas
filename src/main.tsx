@@ -15,6 +15,7 @@ import './style.css'
 import { PointerControl } from './PointerControl'
 import { useViewGestures } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
+import { encodeInWorker } from './encodePng'
 const components = {
   Background: () => null,
   PageMenu: null,
@@ -72,6 +73,25 @@ function App() {
   }, [mode])
   const [toolbarHidden, setToolbarHidden] = useState(false)
   const [busy, setBusy] = useState(false)
+  const exporting = useRef(false)
+  const pngWorker = useRef<Worker | null>(null)
+  useEffect(() => {
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return
+    let worker: Worker
+    try {
+      worker = new Worker(new URL('./png.worker.ts', import.meta.url), { type: 'module' })
+    } catch {
+      return
+    }
+    pngWorker.current = worker
+    worker.addEventListener('error', () => {
+      if (pngWorker.current === worker) pngWorker.current = null
+    })
+    return () => {
+      pngWorker.current = null
+      worker.terminate()
+    }
+  }, [])
   const [selecting, setSelecting] = useState<'crop' | 'snip' | null>(null)
   const [selection, setSelection] = useState<CaptureRect | null>(null)
   const drag = useRef<{ x: number; y: number } | null>(null)
@@ -372,42 +392,66 @@ function App() {
     return output
   }
   async function exportImage(action: 'copy' | 'save', rect?: CaptureRect) {
+    if (exporting.current) return
+    exporting.current = true
     setBusy(true)
     try {
-      const output = await composite(rect)
-      const blob = await new Promise<Blob>((resolve, reject) =>
-        output.toBlob((result) => {
-          if (result) resolve(result)
-          else reject(new Error('Could not encode the image.'))
-        }, 'image/png'),
-      )
+      const desktop = window.desktop
+      if (action === 'save' && desktop) {
+        // Open the picker while the renderer composes and encodes the frame selected at click time.
+        const [selection, png] = await Promise.allSettled([
+          desktop.chooseSaveFile(),
+          renderPng(rect).then((blob) => blob.arrayBuffer()),
+        ])
+        if (selection.status === 'rejected') throw selection.reason
+        if (!selection.value) {
+          setStatus('Save canceled. Your canvas is unchanged.')
+          return
+        }
+        const { token, name } = selection.value
+        await desktop.save(token, png.status === 'fulfilled' ? png.value : null)
+        if (png.status === 'rejected') throw png.reason
+        setStatus(`Saved ${name}`)
+        return
+      }
+      const blob = await renderPng(rect)
       if (action === 'copy') {
-        if (window.desktop) await window.desktop.copy(await blob.arrayBuffer())
+        if (desktop) await desktop.copy(await blob.arrayBuffer())
         else await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         setStatus('Copied picture + ink. Paste into your chat with Ctrl + V.')
       } else {
-        if (window.desktop) {
-          const saved = await window.desktop.save(await blob.arrayBuffer())
-          setStatus(
-            saved
-              ? `Saved ${saved.split(/[\\/]/).pop()}`
-              : 'Save canceled. Your canvas is unchanged.',
-          )
-        } else {
-          const a = document.createElement('a')
-          const url = URL.createObjectURL(blob)
-          a.href = url
-          a.download = 'Live Canvas.png'
-          a.click()
-          setTimeout(() => URL.revokeObjectURL(url), 1000)
-          setStatus('Image saved.')
-        }
+        const a = document.createElement('a')
+        const url = URL.createObjectURL(blob)
+        a.href = url
+        a.download = 'Live Canvas.png'
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+        setStatus('Image saved.')
       }
     } catch (error) {
       fail(error)
     } finally {
+      exporting.current = false
       setBusy(false)
     }
+  }
+  async function renderPng(rect?: CaptureRect) {
+    const output = await composite(rect)
+    const worker = pngWorker.current
+    if (worker) {
+      try {
+        return await encodeInWorker(output, worker)
+      } catch {
+        if (pngWorker.current === worker) pngWorker.current = null
+        worker.terminate()
+      }
+    }
+    return new Promise<Blob>((resolve, reject) =>
+      output.toBlob((result) => {
+        if (result) resolve(result)
+        else reject(new Error('Could not encode the image.'))
+      }, 'image/png'),
+    )
   }
   useEffect(() => {
     window.desktop?.displays().then(setDisplays).catch(fail)
