@@ -7,6 +7,12 @@ import {
   type TLShapeId,
   type TLTheme,
 } from 'tldraw'
+import {
+  getFreehandShapes,
+  readFreehandSvg,
+  updateFreehandSvg,
+  type FreehandSvg,
+} from './freehandSvg'
 
 type Segments = TLDrawShape['props']['segments']
 type StrokeBounds = { left: number; top: number; right: number; bottom: number }
@@ -35,6 +41,7 @@ type InkImage = {
   bounds: string
   fonts: [FontFace, FontFace['status']][]
   image: HTMLImageElement
+  freehandSvg: FreehandSvg | null
 }
 const previousInk = new WeakMap<Editor, InkImage>()
 
@@ -136,9 +143,8 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
   const key = `${bounds.x},${bounds.y},${bounds.w},${bounds.h}`
   const fonts = editor.getContainer().ownerDocument.fonts
   const cached = previousInk.get(editor)
-  if (
+  const reusable =
     cached?.page === page &&
-    cached.shapes === shapes &&
     cached.bindings === bindings &&
     cached.theme === theme &&
     cached.colorMode === colorMode &&
@@ -148,25 +154,37 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
     Array.from(fonts).every(
       (font, i) => cached.fonts[i][0] === font && cached.fonts[i][1] === font.status,
     )
-  )
-    return cached.image
+  if (reusable && cached.shapes === shapes) return cached.image
 
   previousInk.delete(editor)
   const ids = getInkExportIds(editor, bounds)
   if (!ids.length) return null
   // The SVG exporter registers temporary fonts while rendering. Match the editor's font set at entry.
   const fontStates: InkImage['fonts'] = Array.from(fonts, (font) => [font, font.status])
-  const result = await editor.toImage(ids, {
-    format: 'svg',
-    background: false,
-    padding: 0,
-    bounds,
-    pixelRatio: 1,
-    scale: 1,
-  })
-  const image = await loadSvg(result.blob)
+  const render = async (ids: TLShapeId[]) =>
+    (
+      await editor.toImage(ids, {
+        format: 'svg',
+        background: false,
+        padding: 0,
+        bounds,
+        pixelRatio: 1,
+        scale: 1,
+      })
+    ).blob
+  const freehand = ids.length >= 24 ? getFreehandShapes(editor, ids) : null
+  const update =
+    reusable && cached.freehandSvg && freehand
+      ? await updateFreehandSvg(cached.freehandSvg, freehand, render)
+      : null
+  const blob = update ? update.blob : await render(ids)
+  const image = blob ? await loadSvg(blob) : cached!.image
+  const svgLimit = freehand ? 2_000_000 : 1_000_000
+  let freehandSvg = update?.svg ?? null
+  if (!update && freehand && blob && blob.size <= svgLimit)
+    freehandSvg = await readFreehandSvg(blob, freehand)
   if (
-    result.blob.size <= 1_000_000 &&
+    (blob?.size ?? 0) <= svgLimit &&
     image.naturalWidth * image.naturalHeight <= 8_500_000 &&
     editor.getCurrentPageId() === page &&
     shapeHistory.get() === shapes &&
@@ -185,6 +203,7 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
       bounds: key,
       fonts: fontStates,
       image,
+      freehandSvg,
     })
   return image
 }
