@@ -51,7 +51,11 @@ function App() {
   const stillLayer = useRef<HTMLDivElement>(null)
   const [video, setVideo] = useState<HTMLVideoElement | null>(null)
   const [still, setStill] = useState<HTMLCanvasElement | HTMLImageElement | null>(null)
-  const stream = useRef<MediaStream | null>(null)
+  const activeCapture = useRef<{
+    stream: MediaStream
+    video: HTMLVideoElement
+    sourceId: string
+  } | null>(null)
   const [size, setSize] = useState({ w: 1600, h: 900 })
   const [crop, setCrop] = useState<CaptureRect>({ ...FULL })
   const [area, setArea] = useState({ width: 1000, height: 650 })
@@ -97,7 +101,6 @@ function App() {
   const drag = useRef<{ x: number; y: number } | null>(null)
   const [ready, setReady] = useState(false)
   const sourceAttempt = useRef(0)
-  const sourceId = useRef('')
   const [navigation, setNavigation] = useState<{ x: number; y: number; z: number } | null>(null)
   useLayoutEffect(() => {
     setNavigation(null)
@@ -148,11 +151,11 @@ function App() {
   const fail = (error: unknown) =>
     setStatus(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
   const stopStream = () => {
-    stream.current?.getTracks().forEach((t) => {
+    activeCapture.current?.stream.getTracks().forEach((t) => {
       t.onended = null
       t.stop()
     })
-    stream.current = null
+    activeCapture.current = null
   }
   useEffect(
     () => () => {
@@ -196,17 +199,39 @@ function App() {
       { force: true, immediate: true },
     )
   }, [view.page.x, view.page.y, view.zoom, ready])
+  function showCapture(video: HTMLVideoElement, nextCrop: CaptureRect) {
+    setStill(null)
+    const { videoWidth: w, videoHeight: h } = video
+    setSize((size) => (size.w === w && size.h === h ? size : { w, h }))
+    setCrop(nextCrop)
+    setMode('live')
+    setControlling(false)
+    closeSourcePicker()
+    setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
+  }
   const startCapture = async (
     id?: string,
     nextCrop: CaptureRect = { ...FULL },
-    sourceSelected = false,
+    region?: { reuseStream: boolean },
   ) => {
     const attempt = ++sourceAttempt.current
     setBusy(true)
     let next: MediaStream | null = null
     try {
-      if (id && window.desktop && !sourceSelected) await window.desktop.selectSource(id)
+      if (id && window.desktop && !region) await window.desktop.selectSource(id)
       if (attempt !== sourceAttempt.current) return
+      const capture = activeCapture.current
+      if (
+        region?.reuseStream &&
+        capture &&
+        capture.sourceId === id &&
+        capture.stream.active &&
+        !capture.video.paused &&
+        capture.video.videoWidth
+      ) {
+        showCapture(capture.video, nextCrop)
+        return
+      }
       next = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 30 } },
         audio: false,
@@ -222,9 +247,7 @@ function App() {
       }
       stopStream()
       setVideo(video)
-      setStill(null)
-      stream.current = next
-      sourceId.current = id || ''
+      activeCapture.current = { stream: next, video, sourceId: id || '' }
       const track = next.getVideoTracks()[0]
       track.onended = () => {
         if (state.current.mode !== 'frozen') freezeFrame(video)
@@ -233,12 +256,8 @@ function App() {
         setMode('frozen')
         setStatus('Screen sharing ended. The last frame and your ink are still available.')
       }
-      setSize({ w: video.videoWidth, h: video.videoHeight })
-      setCrop(nextCrop)
-      setMode('live')
       setLabel(sources?.find((s) => s.id === id)?.name || track.label || 'Screen')
-      closeSourcePicker()
-      setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
+      showCapture(video, nextCrop)
     } catch (error) {
       next?.getTracks().forEach((t) => t.stop())
       if (attempt === sourceAttempt.current) fail(error)
@@ -261,7 +280,7 @@ function App() {
       freezeFrame(video)
       setMode('frozen')
       setStatus('Frozen. Your source can keep changing while you draw.')
-    } else if (stream.current?.active) {
+    } else if (activeCapture.current?.stream.active) {
       setStill(null)
       setMode('live')
       setStatus('Live picture resumed. Ink stays in place.')
@@ -456,7 +475,7 @@ function App() {
   useEffect(() => {
     window.desktop?.displays().then(setDisplays).catch(fail)
     const off = window.desktop?.onCapture((data) => {
-      void startCapture(data.sourceId, data.crop, true)
+      void startCapture(data.sourceId, data.crop, data)
     })
     const command = window.desktop?.onCommand((value) => {
       if (value === 'paste') void pasteScreenshot()
@@ -549,7 +568,7 @@ function App() {
               controlling={controlling}
               stopControl={() => setControlling(false)}
               live={mode === 'live' && !selecting && !pickerOpen && !busy}
-              sourceId={sourceId.current}
+              sourceId={activeCapture.current?.sourceId || ''}
               crop={view.pointerCrop}
               frame={view.pointerFrame}
               onStatus={setStatus}
@@ -560,7 +579,7 @@ function App() {
               mode={mode}
               label={label}
               busy={busy}
-              canResume={mode === 'frozen' && !!stream.current?.active}
+              canResume={mode === 'frozen' && !!activeCapture.current?.stream.active}
               fit={fit}
               cropped={crop.w !== 1 || crop.h !== 1}
               chooseSource={() => void chooseSource()}

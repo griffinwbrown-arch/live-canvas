@@ -162,8 +162,9 @@ function dismissCrop() {
   overlay.hide()
 }
 function focusEditor() {
-  main.show()
-  main.focus()
+  if (main.isMinimized()) main.restore()
+  if (!main.isVisible()) main.show()
+  else if (!main.isFocused()) main.focus()
 }
 function publishCrop(generation, channel, data) {
   if (main.isDestroyed() || generation !== captureGeneration) return
@@ -462,8 +463,9 @@ app.whenReady().then(async () => {
       const source = await findMonitorSource((item) => item.display_id === String(displayId))
       if (!source) throw Error('Could not capture this monitor.')
       if (main.isDestroyed()) return
+      const reuseStream = selectedSource === source
       if (await selectCaptureSource(source, generation))
-        publishCrop(generation, 'capture', { sourceId: source.id, crop: rect })
+        publishCrop(generation, 'capture', { sourceId: source.id, crop: rect, reuseStream })
     } catch (error) {
       publishCrop(generation, 'command', { error: error.message })
     }

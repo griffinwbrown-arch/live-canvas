@@ -28,7 +28,9 @@ interface Window {
     chooseSaveFile(): Promise<{ token: number; name: string } | null>
     save(token: number, data: ArrayBuffer | null): Promise<void>
     clipboardImage(): Promise<ArrayBuffer | null>
-    onCapture(fn: (data: { sourceId: string; crop: CaptureRect }) => void): () => void
+    onCapture(
+      fn: (data: { sourceId: string; crop: CaptureRect; reuseStream: boolean }) => void,
+    ): () => void
     onCommand(fn: (command: string | { error: string }) => void): () => void
   }
 }

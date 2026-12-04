@@ -88,20 +88,36 @@ try {
   await crop.mouse.move(size.w * 0.6, size.h * 0.6, { steps: 8 })
   await crop.mouse.up()
   await page.waitForFunction(() => window.lastCapture)
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.hide()))
   const capture = await page.evaluate(() => window.lastCapture)
   assert.ok(Math.abs(capture.crop.w - 0.4) < 0.01 && Math.abs(capture.crop.h - 0.4) < 0.01)
   await page.locator('.mode-button.live').waitFor()
   assert.equal(await page.evaluate(() => window.displayRequests), 1)
   assert.equal(await app.evaluate(() => globalThis.captureLookups.length), 1)
+  const firstVideo = await page.locator('.picture video').elementHandle()
+  assert.ok(firstVideo)
+  await page.getByRole('button', { name: 'Freeze', exact: true }).click()
+  await page.evaluate(() => window.desktop.cropScreen())
+  await waitForPicker(true)
+  await crop.mouse.move(size.w * 0.3, size.h * 0.2)
+  await crop.mouse.down()
+  await crop.mouse.move(size.w * 0.7, size.h * 0.6)
+  await crop.mouse.up()
+  await page.waitForFunction(() => window.lastCapture.crop.x > 0.29)
+  await page.locator('.mode-button.live').waitFor()
+  assert.ok(await firstVideo.evaluate((video) => video.isConnected))
+  assert.equal(await page.evaluate(() => window.displayRequests), 1)
   await app.evaluate(({ screen }) => {
     screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['bounds'])
   })
   await page.evaluate(() => window.desktop.cropScreen())
   await waitForPicker(true)
   assert.equal(await app.evaluate(() => globalThis.captureLookups.length), 2)
-  await crop.keyboard.press('Escape')
-  await waitForPicker(false)
+  await crop.mouse.move(size.w * 0.4, size.h * 0.2)
+  await crop.mouse.down()
+  await crop.mouse.move(size.w * 0.8, size.h * 0.6)
+  await crop.mouse.up()
+  await page.waitForFunction(() => window.displayRequests === 2)
+  await page.waitForFunction((video) => !video.isConnected, firstVideo)
   console.log(
     JSON.stringify({
       passed: true,
@@ -111,6 +127,7 @@ try {
       liveStreamStarted: true,
       reusedMonitorLookup: true,
       invalidatedMonitorLookup: true,
+      reusedLiveStream: true,
     }),
   )
 } catch (error) {
