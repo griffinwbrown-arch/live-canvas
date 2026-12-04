@@ -1,8 +1,8 @@
 type CaptureRect = { x: number; y: number; w: number; h: number }
-type Source = { id: string; name: string; displayId: string; thumbnail: string }
+type Source = { id: string; name: string; displayId: string; thumbnail?: string }
 interface Window {
   desktop?: {
-    sources(): Promise<Source[]>
+    sources(includePreviews?: boolean): Promise<Source[]>
     selectSource(id: string): Promise<void>
     setControl(id: string | null): Promise<void>
     pointerInput(event: {

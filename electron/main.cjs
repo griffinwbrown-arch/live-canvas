@@ -58,12 +58,6 @@ const prefsPath = () => path.join(app.getPath('userData'), 'preferences.json')
 function savePrefs() {
   fs.writeFileSync(prefsPath(), JSON.stringify(prefs))
 }
-async function sources() {
-  return desktopCapturer.getSources({
-    types: ['screen', 'window'],
-    thumbnailSize: { width: 320, height: 180 },
-  })
-}
 function moveTo(id) {
   const display = screen.getAllDisplays().find((d) => d.id === Number(id))
   if (!display) throw Error('That display is no longer connected.')
@@ -208,16 +202,21 @@ app.whenReady().then(async () => {
         throw Error('Unsupported sender')
       return fn(...args)
     })
-  handle('sources', async () =>
-    (await sources())
+  handle('sources', async (includePreviews) => {
+    const previews = includePreviews === true
+    const options = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: previews ? { width: 320, height: 180 } : { width: 0, height: 0 },
+    })
+    return options
       .filter((s) => !s.name.includes('Live Canvas') && !s.name.includes('Select capture area'))
       .map((s) => ({
         id: s.id,
         name: s.name,
         displayId: s.display_id,
-        thumbnail: s.thumbnail.toDataURL(),
-      })),
-  )
+        thumbnail: previews && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : undefined,
+      }))
+  })
   handle('select-source', async (id) => {
     const type = typeof id === 'string' && id.split(':', 1)[0]
     if (type !== 'screen' && type !== 'window') throw Error('Source is no longer available.')

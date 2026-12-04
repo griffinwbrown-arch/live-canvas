@@ -67,18 +67,17 @@ try {
     ]
     dialog.showSaveDialog = async () => ({ canceled: false, filePath })
     ipcMain.removeHandler('sources')
-    ipcMain.handle('sources', () => [
-      {
-        id: 'screen:test',
-        name: 'Reference window',
-        displayId: '1',
-        thumbnail:
-          'data:image/svg+xml,' +
-          encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#e7edf4"/><text x="40" y="90" font-family="sans-serif" fill="#283849">Reference window</text></svg>',
-          ),
-      },
-    ])
+    const testSource = { id: 'screen:test', name: 'Reference window', displayId: '1' }
+    const gate = new Promise((resolve) => {
+      globalThis.releaseSourcePreviews = resolve
+    })
+    ipcMain.handle('sources', async (_, includePreviews) => {
+      if (!includePreviews) return [testSource]
+      await gate
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#e7edf4"/><text x="40" y="90" font-family="sans-serif" fill="#283849">Reference window</text></svg>'
+      return [{ ...testSource, thumbnail: 'data:image/svg+xml,' + encodeURIComponent(svg) }]
+    })
     ipcMain.removeHandler('select-source')
     ipcMain.handle('select-source', () => {})
     ipcMain.removeHandler('set-control')
@@ -188,6 +187,15 @@ try {
   await bar.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: 'Choose screen or window' }).click()
   await page.getByRole('dialog').waitFor()
+  const sourceButton = page.getByRole('button', { name: 'Reference window', exact: true })
+  await sourceButton.waitFor()
+  assert.ok(
+    await sourceButton.isEnabled(),
+    'The source must be selectable before its preview arrives',
+  )
+  assert.equal(await sourceButton.locator('img').count(), 0)
+  await app.evaluate(() => globalThis.releaseSourcePreviews())
+  await sourceButton.locator('img').waitFor()
   await shot('ui-source-picker')
   await page.locator('.source-grid button').first().click()
   await page.locator('.mode-button.live').waitFor()

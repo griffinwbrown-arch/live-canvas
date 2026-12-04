@@ -38,4 +38,4 @@ Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K ca
 
 Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, and native PNG validation without the five-second mirroring samples.
 
-Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility and screenshot paste times. The optional checkout path works the same way. The script supplies a generated 4K thumbnail to versions that request one, dismisses the picker without starting a stream, and stubs the clipboard with a generated 4K PNG.
+Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility, screenshot paste time, and when the first source becomes selectable in a 24-window chooser. The optional checkout path works the same way. The script supplies a generated 4K thumbnail to region pickers that request one, dismisses the picker without starting a stream, and stubs the clipboard and source list with synthetic fixtures.

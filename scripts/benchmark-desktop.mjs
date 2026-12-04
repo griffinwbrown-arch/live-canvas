@@ -48,8 +48,15 @@ try {
     const fixture = nativeImage.createFromBitmap(pixels, { width, height })
     if (fixture.isEmpty()) throw new Error('Could not create the synthetic screen thumbnail.')
     globalThis.desktopBenchmarkFixture = fixture
+    const preview = fixture.resize({ width: 320, height: 180 })
+    const syntheticSources = Array.from({ length: 24 }, (_, i) => ({
+      id: `window:${i + 1}:0`,
+      name: `Example window ${i + 1}`,
+      display_id: '',
+    }))
     const original = desktopCapturer.getSources.bind(desktopCapturer)
     globalThis.cropThumbnailRequests = 0
+    globalThis.sourceThumbnailRequests = 0
     desktopCapturer.getSources = (options) => {
       if (
         options.types.length === 1 &&
@@ -64,6 +71,14 @@ try {
             thumbnail: fixture,
           },
         ]
+      }
+      if (options.types.includes('screen') && options.types.includes('window')) {
+        const withPreviews = options.thumbnailSize.width > 0
+        if (withPreviews) globalThis.sourceThumbnailRequests++
+        return syntheticSources.map((source) => ({
+          ...source,
+          thumbnail: withPreviews ? preview : null,
+        }))
       }
       return original(options)
     }
@@ -170,6 +185,42 @@ try {
   }
   const paste = await page.evaluate(() => window.pasteMeasurements)
   console.log(JSON.stringify({ root, workload: 'Paste 4K PNG', ...summarize(paste) }))
+
+  await page.evaluate(() => {
+    window.sourceMeasurements = []
+    let start
+    document.addEventListener(
+      'click',
+      (event) => {
+        if (event.target.closest('button')?.textContent.includes('Choose screen or window'))
+          start = performance.now()
+      },
+      true,
+    )
+    new MutationObserver(() => {
+      if (start !== undefined && document.querySelector('.source-grid button:not(:disabled)')) {
+        window.sourceMeasurements.push(performance.now() - start)
+        start = undefined
+      }
+    }).observe(document.body, { subtree: true, childList: true })
+  })
+  for (let index = 1; index <= 7; index++) {
+    await page.getByRole('button', { name: 'Source options' }).click()
+    await page.getByRole('button', { name: 'Choose screen or window' }).click()
+    await page.waitForFunction((count) => window.sourceMeasurements.length === count, index)
+    assert.equal(await page.locator('.source-grid button').count(), 24)
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  }
+  const chooser = await page.evaluate(() => window.sourceMeasurements)
+  console.log(
+    JSON.stringify({
+      root,
+      workload: '24-window chooser, first actionable source',
+      ...summarize(chooser),
+      thumbnailRequests: await app.evaluate(() => globalThis.sourceThumbnailRequests),
+    }),
+  )
 } finally {
   await app?.close()
   await server.close()

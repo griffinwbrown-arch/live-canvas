@@ -56,7 +56,12 @@ function App() {
   const [area, setArea] = useState({ width: 1000, height: 650 })
   const [mode, setMode] = useState<'blank' | 'live' | 'frozen' | 'image'>('blank')
   const [label, setLabel] = useState('Whiteboard')
-  const [sources, setSources] = useState<Source[] | null>(null)
+  const [sourcePicker, setSourcePicker] = useState<{ sources?: Source[]; attempt: number } | null>(
+    null,
+  )
+  const pickerAttempt = useRef(0)
+  const pickerOpen = sourcePicker !== null
+  const sources = sourcePicker?.sources
   const [displays, setDisplays] = useState<{ id: number; label: string; current: boolean }[]>([])
   const [status, setStatus] = useState('')
   const [toastVisible, setToastVisible] = useState(false)
@@ -102,7 +107,7 @@ function App() {
     }
     setNavigation(next)
   }
-  useViewGestures(stage, mode !== 'blank' && !selecting && !sources && !busy, navigate)
+  useViewGestures(stage, mode !== 'blank' && !selecting && !pickerOpen && !busy, navigate)
   const sourceDialog = useRef<HTMLElement>(null)
   useEffect(() => {
     if (!status) return
@@ -111,7 +116,7 @@ function App() {
     return () => clearTimeout(timer)
   }, [status])
   useEffect(() => {
-    if (!sources) return
+    if (!pickerOpen) return
     const frame = requestAnimationFrame(() =>
       sourceDialog.current?.querySelector<HTMLButtonElement>('button')?.focus(),
     )
@@ -119,7 +124,7 @@ function App() {
       cancelAnimationFrame(frame)
       document.querySelector<HTMLButtonElement>('.source-button')?.focus()
     }
-  }, [sources])
+  }, [pickerOpen])
   const fail = (error: unknown) =>
     setStatus(error instanceof Error ? error.message : 'Something went wrong. Please try again.')
   const stopStream = () => {
@@ -132,6 +137,7 @@ function App() {
   useEffect(
     () => () => {
       sourceAttempt.current++
+      pickerAttempt.current++
       stopStream()
     },
     [],
@@ -211,7 +217,7 @@ function App() {
       setCrop(nextCrop)
       setMode('live')
       setLabel(sources?.find((s) => s.id === id)?.name || track.label || 'Screen')
-      setSources(null)
+      closeSourcePicker()
       setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
     } catch (error) {
       next?.getTracks().forEach((t) => t.stop())
@@ -241,13 +247,48 @@ function App() {
       setStatus('Live picture resumed. Ink stays in place.')
     }
   }
+  function closeSourcePicker() {
+    pickerAttempt.current++
+    setSourcePicker(null)
+  }
   async function chooseSource() {
     setToolbarHidden(false)
+    const desktop = window.desktop
+    if (!desktop) return startCapture()
+    const attempt = ++pickerAttempt.current
+    setSourcePicker({ attempt })
     try {
-      if (window.desktop) setSources(await window.desktop.sources())
-      else await startCapture()
+      const options = await desktop.sources()
+      if (pickerAttempt.current !== attempt) return
+      setSourcePicker({ attempt, sources: options })
+      if (!options.length) return
+      const capture = sourceAttempt.current
+      const loadPreviews = async () => {
+        if (pickerAttempt.current !== attempt || sourceAttempt.current !== capture) return
+        try {
+          const previews = await desktop.sources(true)
+          const thumbnails = new Map(previews.map((source) => [source.id, source.thumbnail]))
+          setSourcePicker((picker) => {
+            if (picker?.attempt !== attempt || !picker.sources) return picker
+            return {
+              attempt,
+              sources: picker.sources.map((source) => ({
+                ...source,
+                thumbnail: thumbnails.get(source.id),
+              })),
+            }
+          })
+        } catch {
+          // The source names remain usable if Windows cannot supply preview images.
+        }
+      }
+      // Give the source buttons a paint before asking Windows for preview pixels.
+      requestAnimationFrame(() => requestAnimationFrame(() => void loadPreviews()))
     } catch (error) {
-      fail(error)
+      if (pickerAttempt.current === attempt) {
+        closeSourcePicker()
+        fail(error)
+      }
     }
   }
   async function pasteScreenshot() {
@@ -387,7 +428,7 @@ function App() {
       if (event.key === 'Escape') {
         setSelecting(null)
         setSelection(null)
-        setSources(null)
+        closeSourcePicker()
       }
       const target = event.target as HTMLElement
       if (target.closest('input,textarea,[contenteditable="true"]')) return
@@ -462,7 +503,7 @@ function App() {
             <PointerControl
               controlling={controlling}
               stopControl={() => setControlling(false)}
-              live={mode === 'live' && !selecting && !sources && !busy}
+              live={mode === 'live' && !selecting && !pickerOpen && !busy}
               sourceId={sourceId.current}
               crop={view.pointerCrop}
               frame={view.pointerFrame}
@@ -508,7 +549,7 @@ function App() {
               setHidden={setToolbarHidden}
             />
           </Tldraw>
-          {mode !== 'blank' && !selecting && !sources && (
+          {mode !== 'blank' && !selecting && !pickerOpen && (
             <div className="view-controls glass" role="group" aria-label="View zoom">
               <button
                 aria-label="Zoom out"
@@ -584,8 +625,8 @@ function App() {
       <div className={`status-toast glass ${toastVisible || busy ? 'visible' : ''}`} role="status">
         {busy ? 'Working…' : status}
       </div>
-      {sources && (
-        <div className="scrim" onClick={() => setSources(null)}>
+      {pickerOpen && (
+        <div className="scrim" onClick={closeSourcePicker}>
           <section
             ref={sourceDialog}
             className="source-picker"
@@ -614,18 +655,25 @@ function App() {
                 <h2>Bring a screen into view</h2>
                 <p>Choose a monitor or a window to draw over.</p>
               </div>
-              <button onClick={() => setSources(null)}>Cancel</button>
+              <button onClick={closeSourcePicker}>Cancel</button>
             </div>
+            {!sources?.length && (
+              <p aria-live="polite">
+                {sources ? 'No screens or windows available.' : 'Loading screens and windows…'}
+              </p>
+            )}
             <div className="source-grid">
-              {sources.map((source) => (
+              {sources?.map((source) => (
                 <button
                   key={source.id}
                   disabled={busy}
                   onClick={() => startCapture(source.id)}
                   title={source.name}
                 >
-                  <img src={source.thumbnail} alt="" />
-                  <span>{source.name}</span>
+                  <span className="source-preview">
+                    {source.thumbnail && <img src={source.thumbnail} alt="" loading="lazy" />}
+                  </span>
+                  <span className="source-name">{source.name}</span>
                 </button>
               ))}
             </div>

@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('desktop', {
-  sources: () => ipcRenderer.invoke('sources'),
+  sources: (includePreviews) => ipcRenderer.invoke('sources', includePreviews === true),
   selectSource: (id) => ipcRenderer.invoke('select-source', id),
   setControl: (id) => ipcRenderer.invoke('set-control', id),
   pointerInput: (event) => ipcRenderer.invoke('pointer-input', event),
