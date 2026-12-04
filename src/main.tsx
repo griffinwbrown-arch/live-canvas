@@ -2,19 +2,13 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createRoot } from 'react-dom/client'
 import { Box, Editor, Tldraw, type TLShape, type TLTheme } from 'tldraw'
 import { getAssetUrlsByMetaUrl } from '@tldraw/assets/urls'
-import {
-  FULL,
-  canvasView,
-  navigateView,
-  cropFromView,
-  pixelRect,
-  rectFromPoints,
-} from './geometry.mjs'
+import { FULL, canvasView, navigateView, cropFromView, pixelRect } from './geometry.mjs'
 import 'tldraw/tldraw.css'
 import './style.css'
 import { PointerControl } from './PointerControl'
 import { useViewGestures, type ViewStep } from './useViewGestures'
 import { CanvasChrome } from './CanvasChrome'
+import { SelectionOverlay } from './SelectionOverlay'
 import { encodeInWorker } from './encodePng'
 import { renderExportInk } from './inkExport'
 const components = {
@@ -101,8 +95,6 @@ function App() {
     }
   }, [])
   const [selecting, setSelecting] = useState<'crop' | 'snip' | null>(null)
-  const [selection, setSelection] = useState<CaptureRect | null>(null)
-  const drag = useRef<{ x: number; y: number } | null>(null)
   const [ready, setReady] = useState(false)
   const sourceAttempt = useRef(0)
   const [navigation, setNavigation] = useState<{ x: number; y: number; z: number } | null>(null)
@@ -556,7 +548,6 @@ function App() {
     const handler = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSelecting(null)
-        setSelection(null)
         closeSourcePicker()
       }
       const target = event.target as HTMLElement
@@ -573,22 +564,10 @@ function App() {
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   })
-  function selectionPoint(e: React.PointerEvent<HTMLDivElement>) {
-    const r = e.currentTarget.getBoundingClientRect()
-    return { x: e.clientX - r.left, y: e.clientY - r.top }
-  }
-  function finishSelection(e: React.PointerEvent<HTMLDivElement>) {
-    if (!drag.current) return
-    const rect = rectFromPoints(drag.current, selectionPoint(e), area.width, area.height)
-    drag.current = null
-    if (rect.w * area.width < 12 || rect.h * area.height < 12) {
-      setSelection(null)
-      return
-    }
-    const action = selecting
+  function finishSelection(rect: CaptureRect) {
+    if (!selecting) return
     setSelecting(null)
-    setSelection(null)
-    if (action === 'crop') {
+    if (selecting === 'crop') {
       const next = cropFromView(rect, view, size.w, size.h)
       if (next) {
         setCrop(next)
@@ -651,19 +630,13 @@ function App() {
               captureRegion={() => void window.desktop?.cropScreen().catch(fail)}
               paste={() => void pasteScreenshot()}
               blank={whiteboard}
-              crop={() => {
-                setSelecting('crop')
-                setSelection(null)
-              }}
+              crop={() => setSelecting('crop')}
               resetCrop={() => setCrop({ ...FULL })}
               setFit={setFit}
               freeze={() => void toggleFreeze()}
               copy={() => void exportImage('copy')}
               save={() => void exportImage('save')}
-              snip={() => {
-                setSelecting('snip')
-                setSelection(null)
-              }}
+              snip={() => setSelecting('snip')}
               status={setStatus}
               displays={displays}
               moveDisplay={async (id) => {
@@ -710,45 +683,7 @@ function App() {
               </button>
             </div>
           )}
-          {selecting && (
-            <div
-              className="selection-layer"
-              onPointerDown={(e) => {
-                if (e.button !== 0) return
-                drag.current = selectionPoint(e)
-                e.currentTarget.setPointerCapture(e.pointerId)
-              }}
-              onPointerMove={(e) => {
-                if (drag.current)
-                  setSelection(
-                    rectFromPoints(drag.current, selectionPoint(e), area.width, area.height),
-                  )
-              }}
-              onPointerUp={finishSelection}
-              onPointerCancel={() => {
-                drag.current = null
-                setSelection(null)
-              }}
-            >
-              <div className="selection-hint">
-                {selecting === 'crop'
-                  ? 'Drag to crop the live view'
-                  : 'Drag to save part of the picture + ink'}{' '}
-                · Esc to cancel
-              </div>
-              {selection && (
-                <div
-                  className="selection-rect"
-                  style={{
-                    left: `${selection.x * 100}%`,
-                    top: `${selection.y * 100}%`,
-                    width: `${selection.w * 100}%`,
-                    height: `${selection.h * 100}%`,
-                  }}
-                />
-              )}
-            </div>
-          )}
+          {selecting && <SelectionOverlay action={selecting} onSelect={finishSelection} />}
         </div>
       </div>
       <div className={`status-toast glass ${toastVisible || busy ? 'visible' : ''}`} role="status">
