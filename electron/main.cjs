@@ -27,8 +27,11 @@ let main,
   overlay,
   overlayReady,
   cropDisplayId,
+  monitorSources,
   selectedId,
   prefs = {}
+let editorCaptureReady = false,
+  pendingCrop = null
 let saveToken = 0,
   saveDialogOpen = false,
   saveDestination = null
@@ -114,6 +117,26 @@ function prepareCropWindow() {
   })
   return overlayReady
 }
+function getMonitorSources() {
+  if (monitorSources) return monitorSources
+  const request = desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 0, height: 0 },
+  })
+  monitorSources = request
+  void request.catch(() => {
+    if (monitorSources === request) monitorSources = undefined
+  })
+  return request
+}
+async function findMonitorSource(matches) {
+  let request, sources
+  do {
+    request = getMonitorSources()
+    sources = await request
+  } while (request !== monitorSources)
+  return sources.find(matches)
+}
 async function cropScreen(usePointer = false) {
   if (cropDisplayId !== undefined) return
   const display = usePointer
@@ -128,6 +151,7 @@ async function cropScreen(usePointer = false) {
     if (Object.keys(bounds).some((key) => bounds[key] !== display.bounds[key]))
       overlay.setBounds(display.bounds)
     overlay.show()
+    getMonitorSources()
   } catch (error) {
     cropDisplayId = undefined
     throw error
@@ -136,6 +160,19 @@ async function cropScreen(usePointer = false) {
 function dismissCrop() {
   cropDisplayId = undefined
   overlay.hide()
+}
+function focusEditor() {
+  main.show()
+  main.focus()
+}
+function publishCrop(generation, channel, data) {
+  if (main.isDestroyed() || generation !== captureGeneration) return
+  if (!editorCaptureReady) {
+    pendingCrop = { generation, channel, data }
+    return
+  }
+  if (!main.isVisible()) focusEditor()
+  main.webContents.send(channel, data)
 }
 async function selectCaptureSource(source, generation) {
   if (generation !== captureGeneration) return false
@@ -157,6 +194,12 @@ function pngFrom(data) {
   return png
 }
 app.whenReady().then(async () => {
+  const invalidateMonitorSources = () => {
+    monitorSources = undefined
+  }
+  screen.on('display-added', invalidateMonitorSources)
+  screen.on('display-removed', invalidateMonitorSources)
+  screen.on('display-metrics-changed', invalidateMonitorSources)
   protocol.handle('live-canvas', (request) => {
     const url = new URL(request.url)
     if (url.hostname !== new URL(APP_ORIGIN).hostname || request.method !== 'GET')
@@ -205,6 +248,14 @@ app.whenReady().then(async () => {
         throw Error('Unsupported sender')
       return fn(...args)
     })
+  handle('capture-ready', () => {
+    editorCaptureReady = true
+    if (pendingCrop) {
+      const { generation, channel, data } = pendingCrop
+      pendingCrop = null
+      publishCrop(generation, channel, data)
+    }
+  })
   handle('sources', async (includePreviews) => {
     const previews = includePreviews === true
     const options = await desktopCapturer.getSources({
@@ -224,9 +275,15 @@ app.whenReady().then(async () => {
     const type = typeof id === 'string' && id.split(':', 1)[0]
     if (type !== 'screen' && type !== 'window') throw Error('Source is no longer available.')
     const generation = ++captureGeneration
-    const source = (
-      await desktopCapturer.getSources({ types: [type], thumbnailSize: { width: 0, height: 0 } })
-    ).find((s) => s.id === id)
+    const source =
+      type === 'screen'
+        ? await findMonitorSource((item) => item.id === id)
+        : (
+            await desktopCapturer.getSources({
+              types: ['window'],
+              thumbnailSize: { width: 0, height: 0 },
+            })
+          ).find((item) => item.id === id)
     if (!source) throw Error('Source is no longer available.')
     if (!(await selectCaptureSource(source, generation))) throw Error('Capture selection changed.')
   })
@@ -400,25 +457,21 @@ app.whenReady().then(async () => {
     const displayId = cropDisplayId
     const generation = ++captureGeneration
     dismissCrop()
-    main.show()
-    main.focus()
+    if (editorCaptureReady) focusEditor()
     try {
-      const displays = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: 0, height: 0 },
-      })
-      const source = displays.find((item) => item.display_id === String(displayId))
+      const source = await findMonitorSource((item) => item.display_id === String(displayId))
       if (!source) throw Error('Could not capture this monitor.')
       if (main.isDestroyed()) return
-      if (await selectCaptureSource(source, generation)) {
-        if (!main.isDestroyed())
-          main.webContents.send('capture', { sourceId: source.id, crop: rect })
-      }
+      if (await selectCaptureSource(source, generation))
+        publishCrop(generation, 'capture', { sourceId: source.id, crop: rect })
     } catch (error) {
-      if (!main.isDestroyed() && generation === captureGeneration)
-        main.webContents.send('command', { error: error.message })
+      publishCrop(generation, 'command', { error: error.message })
     }
   })
+  const openRegionPicker = (usePointer) =>
+    cropScreen(usePointer).catch((error) => {
+      if (!main.isDestroyed()) main.webContents.send('command', { error: error.message })
+    })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
@@ -427,8 +480,7 @@ app.whenReady().then(async () => {
           {
             label: 'Capture screen region',
             accelerator: 'CommandOrControl+Alt+S',
-            click: () =>
-              cropScreen().catch((e) => main.webContents.send('command', { error: e.message })),
+            click: () => openRegionPicker(false),
           },
           {
             label: 'Paste screenshot',
@@ -443,7 +495,13 @@ app.whenReady().then(async () => {
     ]),
   )
   main.setMenuBarVisibility(false)
+  main.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) editorCaptureReady = false
+  })
   main.webContents.on('render-process-gone', () => {
+    editorCaptureReady = false
+    pendingCrop = null
+    captureGeneration++
     saveToken++
     saveDestination = null
     controlGeneration++
@@ -455,6 +513,8 @@ app.whenReady().then(async () => {
   )
   // Load the simple, hidden picker alongside the editor so the first shortcut can reuse it.
   void prepareCropWindow().catch(() => {})
+  const registered =
+    !testing && globalShortcut.register('CommandOrControl+Alt+S', () => openRegionPicker(true))
   await loadingMain
   if (!testing) {
     const display =
@@ -462,10 +522,8 @@ app.whenReady().then(async () => {
       screen.getAllDisplays().find((d) => /huion|kamvas|kanvas/i.test(d.label))
     if (display) moveTo(display.id)
     if (prefs.fullscreen !== false) main.setFullScreen(true)
-    main.show()
-    const registered = globalShortcut.register('CommandOrControl+Alt+S', () =>
-      cropScreen(true).catch((e) => main.webContents.send('command', { error: e.message })),
-    )
+    if (cropDisplayId === undefined) main.show()
+    else main.showInactive()
     if (!registered)
       setTimeout(
         () =>

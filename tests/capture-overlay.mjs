@@ -45,17 +45,26 @@ try {
       return original(options)
     }
   })
-  await page.evaluate(() =>
+  await page.evaluate(() => {
+    const media = navigator.mediaDevices
+    const getDisplayMedia = media.getDisplayMedia.bind(media)
+    window.displayRequests = 0
+    media.getDisplayMedia = (options) => {
+      window.displayRequests++
+      return getDisplayMedia(options)
+    }
     window.desktop.onCapture((data) => {
       window.lastCapture = data
-    }),
-  )
+    })
+  })
   const initialPicker = await waitForPicker(false)
   await page.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: /^Capture region/ }).click()
   const openedPicker = await waitForPicker(true)
   assert.equal(initialPicker.id, openedPicker.id, 'The first request reuses the preloaded picker')
   assert.deepEqual(openedPicker.bounds, openedPicker.target)
+  const lookups = await app.evaluate(() => globalThis.captureLookups)
+  assert.deepEqual(lookups, [{ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }])
   const crop = app.windows().find((win) => win.url().endsWith('/crop.html'))
   assert.ok(crop)
   await crop.getByText('Drag to send a live crop').waitFor()
@@ -69,6 +78,7 @@ try {
   await waitForPicker(false)
   assert.equal(await crop.locator('#rect').isVisible(), false)
   assert.equal(await page.locator('.mode-button').innerText(), 'Canvas')
+  assert.equal(await page.evaluate(() => window.displayRequests), 0)
   await page.getByRole('button', { name: 'Source options' }).click()
   await page.getByRole('button', { name: /^Capture region/ }).click()
   const reopenedPicker = await waitForPicker(true)
@@ -82,9 +92,16 @@ try {
   const capture = await page.evaluate(() => window.lastCapture)
   assert.ok(Math.abs(capture.crop.w - 0.4) < 0.01 && Math.abs(capture.crop.h - 0.4) < 0.01)
   await page.locator('.mode-button.live').waitFor()
-  const lookups = await app.evaluate(() => globalThis.captureLookups)
-  assert.equal(lookups.length, 1)
-  assert.deepEqual(lookups[0].thumbnailSize, { width: 0, height: 0 })
+  assert.equal(await page.evaluate(() => window.displayRequests), 1)
+  assert.equal(await app.evaluate(() => globalThis.captureLookups.length), 1)
+  await app.evaluate(({ screen }) => {
+    screen.emit('display-metrics-changed', {}, screen.getPrimaryDisplay(), ['bounds'])
+  })
+  await page.evaluate(() => window.desktop.cropScreen())
+  await waitForPicker(true)
+  assert.equal(await app.evaluate(() => globalThis.captureLookups.length), 2)
+  await crop.keyboard.press('Escape')
+  await waitForPicker(false)
   console.log(
     JSON.stringify({
       passed: true,
@@ -92,7 +109,8 @@ try {
       overlayCapture: true,
       receivedCrop: capture.crop,
       liveStreamStarted: true,
-      desktopSourceLookups: lookups.length,
+      reusedMonitorLookup: true,
+      invalidatedMonitorLookup: true,
     }),
   )
 } catch (error) {

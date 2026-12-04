@@ -462,6 +462,7 @@ function App() {
       if (value === 'paste') void pasteScreenshot()
       else if (typeof value === 'object') fail(new Error(value.error))
     })
+    window.desktop?.captureReady().catch(fail)
     return () => {
       off?.()
       command?.()

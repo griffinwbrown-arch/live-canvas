@@ -23,6 +23,7 @@ interface Window {
     windowAction(action: 'minimize' | 'fullscreen' | 'close'): Promise<void>
     onWindowState(fn: (value: { fullscreen: boolean }) => void): () => void
     cropScreen(): Promise<void>
+    captureReady(): Promise<void>
     copy(data: ArrayBuffer): Promise<boolean>
     chooseSaveFile(): Promise<{ token: number; name: string } | null>
     save(token: number, data: ArrayBuffer | null): Promise<void>

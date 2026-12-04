@@ -27,7 +27,7 @@ The renderer transfers the composited bitmap to a dedicated PNG worker. On deskt
 
 `electron/main.cjs` owns screen selection, capture permissions, window controls, and clipboard/file operations. The renderer is sandboxed with Node integration disabled and context isolation enabled. IPC is exposed through a narrow preload interface; privileged handlers verify the main frame. New windows and renderer navigation are blocked.
 
-The region picker is a preloaded transparent window placed over the target monitor. It passes normalized drag bounds to the main process. The main process resolves the selected monitor and starts capture after the picker hides.
+The region picker is a preloaded transparent window placed over the target monitor. It passes normalized drag bounds to the main process. The main process starts looking up monitor IDs when the picker opens and caches them until the display configuration changes. If the shortcut is used during launch, the main process holds the approved selection until the editor has registered its capture listener. The video stream starts after the user selects a region and the picker hides.
 
 `electron/input.cjs` runs a hidden PowerShell helper that compiles `InputBridge.cs` using Windows APIs. Source input is enabled explicitly. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
 
