@@ -8,6 +8,7 @@ const root = path.resolve(process.argv[2] || '.')
 const shapeCount = Number(process.argv[3] || 780)
 const pointCount = Number(process.argv[4] || 84)
 const profile = process.env.LIVE_CANVAS_PROFILE_INK_EDITS === '1'
+const distinctPressure = process.env.LIVE_CANVAS_DISTINCT_PRESSURE === '1'
 assert.ok(Number.isInteger(shapeCount) && shapeCount >= 100 && shapeCount <= 2400)
 assert.ok(Number.isInteger(pointCount) && pointCount >= 25 && pointCount <= 600)
 process.chdir(root)
@@ -116,27 +117,39 @@ try {
     }
   })
   const setup = await page.evaluate(
-    ({ shapeCount, pointCount, svgMethod }) => {
+    ({ shapeCount, pointCount, svgMethod, distinctPressure }) => {
       const { editor, b64Vecs, createShapeId } = window.inkEditFixture
       const bounds = editor.getViewportPageBounds()
-      const segment = {
-        type: 'free',
-        dim: 3,
-        path: b64Vecs.encodePoints(
-          Array.from({ length: pointCount }, (_, i) => ({
-            x: i * 0.77,
-            y: Math.sin(i * 0.18) * 6,
-            z: 0.5 + Math.cos(i * 0.08) * 0.2,
-          })),
-          3,
-        ),
+      const segment = (variation) => {
+        const [bendRate, bendHeight, pressureRate] =
+          variation === null
+            ? [0.18, 6, 0.08]
+            : [0.12 + variation * 0.07, 3 + variation * 5, 0.05 + variation * 0.06]
+        return {
+          type: 'free',
+          dim: 3,
+          path: b64Vecs.encodePoints(
+            Array.from({ length: pointCount }, (_, i) => ({
+              x: i * 0.77,
+              y: Math.sin(i * bendRate) * bendHeight,
+              z: 0.5 + Math.cos(i * pressureRate) * 0.2,
+            })),
+            3,
+          ),
+        }
       }
-      const stroke = (id, x, y, color = 'black', type = 'draw') => ({
+      const sharedSegment = segment(null)
+      const stroke = (id, x, y, color = 'black', type = 'draw', variation = null) => ({
         id: createShapeId(id),
         type,
         x,
         y,
-        props: { segments: [segment], isComplete: true, isPen: true, color },
+        props: {
+          segments: [variation === null ? sharedSegment : segment(variation)],
+          isComplete: true,
+          isPen: true,
+          color,
+        },
       })
       const columns = Math.max(30, Math.round(Math.sqrt(shapeCount * 1.2)))
       const rows = Math.ceil(shapeCount / columns)
@@ -147,6 +160,7 @@ try {
           bounds.y + 65 + Math.floor(i / columns) * ((bounds.h - 130) / rows),
           ['black', 'red', 'blue'][i % 3],
           i % 10 === 0 ? 'highlight' : 'draw',
+          distinctPressure ? ((i * 3511) % 8191) / 8191 : null,
         ),
       )
       editor.createShapes(denseInk)
@@ -157,6 +171,7 @@ try {
           bounds.center.y + i * 9 - 25,
           i % 2 === 0 ? 'green' : 'violet',
           i % 2 === 0 ? 'draw' : 'highlight',
+          distinctPressure ? 0.5 : null,
         )
       const render = editor[svgMethod].bind(editor)
       const renders = (window.inkEditRenders = [])
@@ -177,7 +192,7 @@ try {
       }
       return { shapeCount: editor.getCurrentPageShapeIds().size }
     },
-    { shapeCount, pointCount, svgMethod },
+    { shapeCount, pointCount, svgMethod, distinctPressure },
   )
   assert.equal(setup.shapeCount, shapeCount)
 
@@ -255,6 +270,10 @@ try {
       `${label}: ${JSON.stringify(comparison)}`,
     )
   }
+  if (distinctPressure)
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    )
   const first = await copy()
   const edits = []
   for (let i = 0; i < 8; i++) {
@@ -375,6 +394,7 @@ try {
       root,
       ...setup,
       pointCount,
+      distinctPressure,
       first,
       medianMs: +((durations[mid - 1] + durations[mid]) / 2).toFixed(1),
       edits,

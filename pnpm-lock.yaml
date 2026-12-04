@@ -6,6 +6,7 @@ settings:
 
 patchedDependencies:
   '@tldraw/editor@5.4.2': 4795e8ba486ca6eb2f1dc2a734580f1bd5501441ecc715efede6eb9ac416abbb
+  tldraw@5.4.2: bd59492db1f84a63609097dd04b3b1d310a46a7968442bf2cbd19183a16b3cdd
 
 importers:
 
@@ -22,7 +23,7 @@ importers:
         version: 19.2.4(react@19.2.4)
       tldraw:
         specifier: 5.4.2
-        version: 5.4.2(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
+        version: 5.4.2(patch_hash=bd59492db1f84a63609097dd04b3b1d310a46a7968442bf2cbd19183a16b3cdd)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
     devDependencies:
       '@types/react':
         specifier: ^19.2.0
@@ -5502,7 +5503,7 @@ snapshots:
       fdir: 6.5.0(picomatch@4.0.7)
       picomatch: 4.0.7
 
-  tldraw@5.4.2(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4):
+  tldraw@5.4.2(patch_hash=bd59492db1f84a63609097dd04b3b1d310a46a7968442bf2cbd19183a16b3cdd)(@floating-ui/dom@1.8.0)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.2.4(react@19.2.4))(react@19.2.4):
     dependencies:
       '@tiptap/core': 3.31.3(@tiptap/pm@3.31.3)
       '@tiptap/extension-code': 3.31.3(@tiptap/core@3.31.3(@tiptap/pm@3.31.3))

@@ -60,6 +60,8 @@ Run `node scripts/benchmark-ink.mjs` to time small PNG snips from a synthetic bo
 
 Run `node scripts/benchmark-ink-edits.mjs . 2400 360` to time visible and offscreen edits on a board with 2,400 freehand strokes and 360 points per stroke. The runner compares visible edits pixel for pixel with the full exporter, checks the exact PNG bytes after offscreen edits, and counts encodes and clipboard transfer bytes. Set `$env:LIVE_CANVAS_PROFILE_INK_EDITS = '1'` to report stage timings.
 
+Set `$env:LIVE_CANVAS_DISTINCT_PRESSURE = '1'` to vary the shape and pressure of each stroke and let the editor paint the board before timing the first export.
+
 Run `node scripts/benchmark-pointer.mjs` to time first-time and repeat pointer-control activation in five Electron launches. It selects a synthetic window and measures the renderer-to-helper request. The script accepts the optional checkout path and sends no mouse or keyboard events.
 
 Run `node scripts/benchmark-input-queue.mjs` to count commands and time queue drainage after a simulated delay in source control. It uses a generated video, substitute IPC handlers, and synthetic pointer events. A wheel event holds the queue while hover updates and drag samples accumulate. The runner checks the last hover position and verifies that the three drag samples and scroll events keep their order. Set `$env:LIVE_CANVAS_HOVER_SAMPLES = '120'` for a longer burst.

@@ -4,3 +4,4 @@ allowBuilds:
   esbuild: true
 patchedDependencies:
   '@tldraw/editor@5.4.2': patches/@tldraw__editor@5.4.2.patch
+  tldraw@5.4.2: patches/tldraw@5.4.2.patch
