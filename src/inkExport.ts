@@ -174,30 +174,31 @@ export async function renderExportInk(editor: Editor, bounds: Box) {
   }
   // The SVG exporter registers temporary fonts while rendering. Match the editor's font set at entry.
   const fontStates: InkImage['fonts'] = Array.from(fonts, (font) => [font, font.status])
-  const render = async (ids: TLShapeId[]) =>
-    (
-      await editor.toImage(ids, {
-        format: 'svg',
-        background: false,
-        padding: 0,
-        bounds,
-        pixelRatio: 1,
-        scale: 1,
-      })
-    ).blob
+  const render = async (ids: TLShapeId[]) => {
+    const result = await editor.getSvgString(ids, {
+      background: false,
+      padding: 0,
+      bounds,
+      pixelRatio: 1,
+      scale: 1,
+    })
+    if (!result) throw new Error('Could not render the canvas ink.')
+    return result.svg
+  }
   const freehand = ids.length >= 24 ? visibleInk : null
   const update =
     reusable && cached.freehandSvg && freehand
       ? await updateFreehandSvg(cached.freehandSvg, freehand, render)
       : null
-  const blob = update?.blob ?? (await render(ids))
+  const text = update ? '' : await render(ids)
+  const blob = update?.blob ?? new Blob([text], { type: 'image/svg+xml' })
   const image = await loadSvg(blob)
   // A single cached freehand board can have thousands of long pressure paths.
   const svgLimit = freehand ? 6_000_000 : 1_000_000
   const fitsRasterBudget = image.naturalWidth * image.naturalHeight <= 8_500_000
   let freehandSvg = update?.svg ?? null
   if (!update && freehand && blob.size <= svgLimit && fitsRasterBudget)
-    freehandSvg = await readFreehandSvg(blob, freehand)
+    freehandSvg = readFreehandSvg(text, freehand)
   if (
     blob.size <= svgLimit &&
     fitsRasterBudget &&

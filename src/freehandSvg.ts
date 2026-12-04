@@ -3,6 +3,9 @@ import type { Editor, TLDrawShape, TLHighlightShape, TLShapeId } from 'tldraw'
 export type FreehandShape = TLDrawShape | TLHighlightShape
 type StrokeSvg = { foreground: string; background?: string }
 export type FreehandSvg = { header: string; strokes: Map<FreehandShape, StrokeSvg> }
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+const copyFragment = (text: string) => decoder.decode(encoder.encode(text))
 
 export function getFreehandShapes(editor: Editor, ids: TLShapeId[]) {
   const page = editor.getCurrentPageId()
@@ -24,41 +27,59 @@ export function getFreehandShapes(editor: Editor, ids: TLShapeId[]) {
   return shapes.length === ids.length ? shapes : null
 }
 
-// tldraw emits top-level stroke backgrounds first, followed by the foregrounds in page order.
-// Only retain plain groups with an empty defs section. All other SVGs use the full exporter.
-export async function readFreehandSvg(blob: Blob, shapes: FreehandShape[]) {
-  const text = await blob.text()
-  const svg = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement
-  const [defs, ...groups] = svg.children
+// The built-in exporter serializes this subset as a root SVG, empty defs, and adjacent groups.
+// Slice its original markup instead of building a second DOM just to serialize each group again.
+function splitFreehandGroups(text: string) {
+  const headerEnd = text.indexOf('>') + 1
+  const defs = '<defs/>'
+  if (!text.startsWith('<svg ') || !text.startsWith(defs, headerEnd)) return null
+  let start = headerEnd + defs.length
+  let depth = 0
+  const groups: string[] = []
+  // Attribute values on the serialized SVG have escaped angle brackets.
+  for (const match of text.matchAll(/<g(?=[\s/>])[^>]*>|<\/g>/g)) {
+    const tag = match[0]
+    if (depth === 0 && (match.index !== start || tag === '</g>')) return null
+    if (tag === '</g>') depth--
+    else if (!tag.endsWith('/>')) depth++
+    if (depth === 0) {
+      const end = match.index + tag.length
+      groups.push(text.slice(start, end))
+      start = end
+    }
+  }
+  if (depth !== 0 || text.slice(start) !== '</svg>') return null
+  return { header: text.slice(0, headerEnd), groups }
+}
+
+export function readFreehandSvg(text: string, shapes: FreehandShape[], copyGroups = false) {
+  const parts = splitFreehandGroups(text)
+  if (!parts) return null
   const highlights = shapes.filter((shape) => shape.type === 'highlight')
-  if (
-    svg.localName !== 'svg' ||
-    defs?.localName !== 'defs' ||
-    defs.childNodes.length ||
-    groups.length !== shapes.length + highlights.length ||
-    groups.some((group) => group.localName !== 'g')
-  )
-    return null
+  // tldraw emits the highlights' backgrounds first, then the foregrounds in page order.
+  if (parts.groups.length !== shapes.length + highlights.length) return null
+  // A surviving stroke should not keep the rest of an earlier edit batch in memory.
+  const groups = copyGroups ? parts.groups.map(copyFragment) : parts.groups
 
   const strokes = new Map<FreehandShape, StrokeSvg>()
   for (const [index, shape] of shapes.entries()) {
-    strokes.set(shape, { foreground: groups[highlights.length + index].outerHTML })
+    strokes.set(shape, { foreground: groups[highlights.length + index] })
   }
   for (const [index, shape] of highlights.entries()) {
-    strokes.get(shape)!.background = groups[index].outerHTML
+    strokes.get(shape)!.background = groups[index]
   }
-  return { header: text.slice(0, text.indexOf('>') + 1), strokes }
+  return { header: copyFragment(parts.header), strokes }
 }
 
 export async function updateFreehandSvg(
   previous: FreehandSvg,
   shapes: FreehandShape[],
-  render: (ids: TLShapeId[]) => Promise<Blob>,
+  render: (ids: TLShapeId[]) => Promise<string>,
 ) {
   const missing = shapes.filter((shape) => !previous.strokes.has(shape))
   if (missing.length > Math.min(64, shapes.length / 2)) return null
   const changed = missing.length
-    ? await readFreehandSvg(await render(missing.map((s) => s.id)), missing)
+    ? readFreehandSvg(await render(missing.map((s) => s.id)), missing, missing.length > 1)
     : null
   if (missing.length && changed?.header !== previous.header) return null
 

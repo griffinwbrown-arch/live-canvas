@@ -10,6 +10,7 @@ process.chdir(root)
 const port = 18440
 let checksFiltering = false
 let checksReuse = false
+let svgMethod = 'toImage'
 const server = await createServer({
   root,
   server: { port },
@@ -19,7 +20,8 @@ const server = await createServer({
       enforce: 'pre',
       transform(code, id) {
         const file = id.replaceAll('\\', '/')
-        if (file.endsWith('/src/inkExport.ts') && code.includes('function renderExportInk'))
+        if (file.endsWith('/src/inkExport.ts') && code.includes('function renderExportInk')) {
+          if (code.includes('editor.getSvgString(')) svgMethod = 'getSvgString'
           return code
             .replace(
               'const cached = previousInk.get(editor)',
@@ -33,6 +35,7 @@ const server = await createServer({
               'previousInk.set(editor,',
               'if (!window.benchmarkAllInk) previousInk.set(editor,',
             )
+        }
         if (!file.endsWith('/src/main.tsx')) return
         assert.ok(code.includes('editor.current = ed'))
         const filteredIds = 'const ids = getInkExportIds(ed, bounds)'
@@ -80,7 +83,8 @@ try {
     })
   }, resultPath)
   const count = 3600
-  const fixture = await page.evaluate((count) => {
+  const config = { count, svgMethod }
+  const fixture = await page.evaluate(({ count, svgMethod }) => {
     const { benchmarkEditor: ed, b64Vecs, createShapeId, toRichText } = window
     const viewport = ed.getViewportScreenBounds()
     const point = (fraction) => ({
@@ -143,11 +147,11 @@ try {
     const totalShapes = ed.getCurrentPageShapeIds().size
     if (totalShapes !== count + markers.length) throw Error(`Unexpected shape count ${totalShapes}`)
     const svgExports = []
-    const toImage = ed.toImage.bind(ed)
-    ed.toImage = async (shapes, ...args) => {
+    const renderSvg = ed[svgMethod].bind(ed)
+    ed[svgMethod] = async (shapes, ...args) => {
       const before = performance.now()
       try {
-        return await toImage(shapes, ...args)
+        return await renderSvg(shapes, ...args)
       } finally {
         svgExports.push({ shapes: shapes.length, elapsed: performance.now() - before })
       }
@@ -169,7 +173,7 @@ try {
       saved = next
     }).observe(status, { childList: true, characterData: true, subtree: true })
     return { start, end, center: { x: center.x, y: center.y }, count: totalShapes }
-  }, count)
+  }, config)
 
   const bar = page.getByRole('toolbar', { name: 'Canvas toolbar' })
   let saves = 0

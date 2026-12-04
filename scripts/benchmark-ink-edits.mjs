@@ -15,6 +15,7 @@ const port = 18448
 let freehandLimit = 0
 let canReuseOffscreenPng = false
 let canReuseClipboardImage = false
+let svgMethod = 'toImage'
 function timeStages(code, stages) {
   if (!profile) return code
   for (const [name, statement] of Object.entries(stages)) {
@@ -35,7 +36,22 @@ const server = await createServer({
       enforce: 'pre',
       transform(code, id) {
         const file = id.replaceAll('\\', '/')
+        if (profile && file.endsWith('/src/freehandSvg.ts')) {
+          const reader = /export ((?:async )?function readFreehandSvg\(([^)]+)\))/.exec(code)
+          if (!reader) return
+          const [statement, signature, params] = reader
+          const args = params.startsWith('text:') ? 'text, shapes, copyGroups' : 'blob, shapes'
+          const wait = signature.startsWith('async') ? 'await ' : ''
+          return `${code.replace(statement, signature.replace('readFreehandSvg', 'readStrokeGroups'))}
+          export ${signature} {
+            const start = performance.now()
+            const result = ${wait}readStrokeGroups(${args})
+            window.inkEditPhases?.push(['readStrokeGroups', performance.now() - start])
+            return result
+          }`
+        }
         if (file.endsWith('/src/inkExport.ts')) {
+          if (code.includes('editor.getSvgString(')) svgMethod = 'getSvgString'
           const match = /const svgLimit = freehand \? ([\d_]+)/.exec(code)
           freehandLimit = Number(match?.[1]?.replaceAll('_', '')) || 0
           const image = code
@@ -100,7 +116,7 @@ try {
     }
   })
   const setup = await page.evaluate(
-    ({ shapeCount, pointCount }) => {
+    ({ shapeCount, pointCount, svgMethod }) => {
       const { editor, b64Vecs, createShapeId } = window.inkEditFixture
       const bounds = editor.getViewportPageBounds()
       const segment = {
@@ -142,25 +158,26 @@ try {
           i % 2 === 0 ? 'green' : 'violet',
           i % 2 === 0 ? 'draw' : 'highlight',
         )
-      const toImage = editor.toImage.bind(editor)
+      const render = editor[svgMethod].bind(editor)
       const renders = (window.inkEditRenders = [])
       window.benchmarkCopy = (send, data) => {
         window.inkEditCopyBytes.push(typeof data === 'number' ? 0 : data.byteLength)
         return send(data)
       }
-      editor.toImage = async (ids, options) => {
+      editor[svgMethod] = async (ids, options) => {
         const start = performance.now()
-        const result = await toImage(ids, options)
+        const result = await render(ids, options)
         renders.push({
           count: ids.length,
           elapsedMs: performance.now() - start,
-          bytes: result.blob.size,
+          // The fixture's pen paths and style attributes are ASCII.
+          bytes: result.svg?.length ?? result.blob.size,
         })
         return result
       }
       return { shapeCount: editor.getCurrentPageShapeIds().size }
     },
-    { shapeCount, pointCount },
+    { shapeCount, pointCount, svgMethod },
   )
   assert.equal(setup.shapeCount, shapeCount)
 
@@ -308,6 +325,7 @@ try {
     'rotate',
     'pair',
     'external',
+    'filled',
     'mixed',
   ]) {
     await page.evaluate((edit) => {
@@ -330,11 +348,22 @@ try {
       }
       if (edit === 'external')
         editor.createShape({ ...window.makeEditedStroke(11), x: 8000, y: 4000 })
+      if (edit === 'filled')
+        editor.updateShape({
+          id: stroke.id,
+          type: stroke.type,
+          props: { isClosed: true, fill: 'solid' },
+        })
       if (edit === 'mixed')
         editor.createShape({ type: 'geo', x: stroke.x, y: stroke.y, props: { geo: 'rectangle' } })
     }, edit)
     const rendered = await copy()
     if (incremental && edit === 'external') assert.deepEqual(rendered.renders, [])
+    if (incremental && edit === 'filled')
+      assert.deepEqual(
+        rendered.renders.map(({ count }) => count),
+        [1],
+      )
     if (incremental && edit === 'mixed') assert.ok(rendered.renders[0].count > shapeCount)
     await compareWithFullRender(edit)
   }
