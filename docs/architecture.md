@@ -39,6 +39,8 @@ The screen and window chooser shows names before thumbnails. On Windows, the hel
 
 `electron/input.cjs` starts the precompiled Windows helper when the user opens the chooser or enables source control. Development and packaging build the helper from `InputBridge.cs` before launch. Pointer and keyboard forwarding requires explicit source control. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
 
+When the helper is busy, pending consecutive hover samples share one queue entry containing the latest position. Drag samples, button transitions, scroll events, and keystrokes keep their order.
+
 Native Windows message forwarding is not a general remote-control solution. Scrolling and application compatibility remain limitations. No global input hooks, mouse-pointer warping, or security-prompt control are implemented.
 
 ## Packaging and licensing

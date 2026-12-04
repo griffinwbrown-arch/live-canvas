@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { mapPointer } from './geometry.mjs'
 
+type PointerInput = Parameters<NonNullable<Window['desktop']>['pointerInput']>[0]
+
 export function PointerControl({
   controlling,
   stopControl,
@@ -26,9 +28,8 @@ export function PointerControl({
   const layer = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
   const queue = useRef<Promise<void>>(Promise.resolve())
-  const pendingMove = useRef<Parameters<NonNullable<Window['desktop']>['pointerInput']>[0] | null>(
-    null,
-  )
+  const pendingMove = useRef<PointerInput | null>(null)
+  const queuedHover = useRef<{ event: PointerInput } | null>(null)
   const raf = useRef(0)
   const enabled = useRef(false)
   const generation = useRef(0)
@@ -53,29 +54,43 @@ export function PointerControl({
           'Screen control is on. Choose Select to move annotations, or press Escape to stop.',
         )
       })
-      .catch((error) => status.current(error.message))
+      .catch((error) => {
+        if (!disposed) status.current(error.message)
+      })
     return () => {
       disposed = true
       generation.current++
       enabled.current = false
       down.current = false
       cancelAnimationFrame(raf.current)
+      raf.current = 0
       pendingMove.current = null
+      queuedHover.current = null
       queue.current = queue.current
         .catch(() => {})
         .then(() => window.desktop!.setControl(null))
         .catch(() => {})
     }
   }, [active, sourceId])
-  const send = (event: Parameters<NonNullable<Window['desktop']>['pointerInput']>[0]) => {
+  const send = (event: PointerInput) => {
     if (!enabled.current) return
     const current = generation.current
+    const hover = event.kind === 'move' && !event.buttons
+    if (hover && queuedHover.current) {
+      queuedHover.current.event = event
+      return
+    }
+    // Replace only consecutive hovers that are still waiting. Drags and discrete input keep order.
+    const entry = { event }
+    queuedHover.current = hover ? entry : null
     queue.current = queue.current
       .then(() => {
+        if (queuedHover.current === entry) queuedHover.current = null
         if (enabled.current && generation.current === current)
-          return window.desktop!.pointerInput(event)
+          return window.desktop!.pointerInput(entry.event)
       })
       .catch((error) => {
+        if (generation.current !== current) return
         status.current(error.message)
         down.current = false
       })
