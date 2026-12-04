@@ -61,6 +61,7 @@ async function measure(cacheDir) {
         navigationMs: ready,
         scriptResponseMs: Math.max(0, ...modules.map((item) => item.responseEnd)),
         scriptRequests: modules.length,
+        scriptBytes: modules.reduce((total, item) => total + item.decodedBodySize, 0),
         tldrawAssetModules: modules.filter((item) =>
           decodeURIComponent(item.name).includes('/@tldraw/assets/'),
         ).length,
@@ -88,6 +89,7 @@ async function measure(cacheDir) {
       navigationMs: result.navigationMs,
       scriptResponseMs: result.scriptResponseMs,
       scriptRequests: result.scriptRequests,
+      scriptBytes: result.scriptBytes,
       tldrawAssetModules: result.tldrawAssetModules,
     }
   } finally {

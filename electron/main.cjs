@@ -149,13 +149,14 @@ async function cropScreen(usePointer = false) {
       screen.getPrimaryDisplay()
   cropDisplayId = display.id
   try {
+    // Look up capture IDs while the picker loads.
+    getMonitorSources()
     await prepareCropWindow()
     if (!overlay || cropDisplayId !== display.id) return
     const bounds = overlay.getBounds()
     if (Object.keys(bounds).some((key) => bounds[key] !== display.bounds[key]))
       overlay.setBounds(display.bounds)
     overlay.show()
-    getMonitorSources()
   } catch (error) {
     cropDisplayId = undefined
     throw error

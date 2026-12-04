@@ -38,7 +38,9 @@ Run Electron integration suites sequentially; they share a separate test profile
 
 Run `node scripts/benchmark.mjs` to measure development startup, synthetic 4K capture, five-second mirroring samples, and export with eight pen strokes. Pass the path to a separate checkout with its dependencies installed to run the same workload on a baseline. The export timing includes renderer work, Electron IPC, and writing PNGs into `test-results`. The benchmark replaces the file picker so that measurements exclude user interaction with it.
 
-Run `node scripts/benchmark-startup.mjs` to measure development startup from starting Vite to the editor accepting input. It verifies a pen stroke after the canvas mounts and reports the JavaScript requests made before that point. Each of three trials starts with an isolated, empty Vite dependency cache and repeats with that cache populated. The optional path to a baseline checkout works here too.
+Run `node scripts/benchmark-startup.mjs` to measure development startup from starting Vite to the editor accepting input. It verifies a pen stroke after the canvas mounts and reports the number and decoded size of the JavaScript requests made before that point. Each of three trials starts with an isolated, empty Vite dependency cache and repeats with that cache populated. The optional path to a baseline checkout works here too.
+
+Run `node scripts/benchmark-early-capture.mjs` on Windows to measure a region selected as soon as the native picker opens during startup. Each launch uses an empty Vite dependency cache. The script reports time to the first video frame from both editor navigation and region confirmation, and accepts the optional checkout path.
 
 Set `$env:LIVE_CANVAS_PROFILE_EXPORT = '1'` to measure composition, encoding, and native PNG validation without the five-second mirroring samples.
 

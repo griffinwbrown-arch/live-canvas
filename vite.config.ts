@@ -24,8 +24,12 @@ export default defineConfig(({ mode }) => {
       },
     ],
     base: './',
-    // Keep import.meta.url relative to the installed assets package in development.
-    optimizeDeps: { exclude: ['@tldraw/assets'] },
+    optimizeDeps: {
+      // Keep import.meta.url relative to the installed assets package in development.
+      exclude: ['@tldraw/assets'],
+      // Shrink the generated dependency bundle while keeping names available in stacks.
+      esbuildOptions: { minifyWhitespace: true, minifySyntax: true },
+    },
     server: {
       host: '127.0.0.1',
       port: 18431,
