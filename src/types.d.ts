@@ -1,5 +1,6 @@
 type CaptureRect = { x: number; y: number; w: number; h: number }
-type CaptureSelection = { sourceId: string; crop: CaptureRect; reuseStream: boolean }
+type LiveCaptureSelection = { sourceId: string; crop: CaptureRect; reuseStream: boolean }
+type CaptureSelection = LiveCaptureSelection | { still: ArrayBuffer }
 type Source = { id: string; name: string; displayId: string; thumbnail?: string; offer?: number }
 interface Window {
   desktop?: {
@@ -24,6 +25,7 @@ interface Window {
     windowAction(action: 'minimize' | 'fullscreen' | 'close'): Promise<void>
     onWindowState(fn: (value: { fullscreen: boolean }) => void): () => void
     cropScreen(): Promise<void>
+    snipScreen(): Promise<void>
     captureReady(): Promise<void>
     prepareCopy(data: ArrayBuffer): Promise<number>
     copy(data: ArrayBuffer | number): Promise<number>

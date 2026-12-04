@@ -9,11 +9,12 @@ export type LiveCapture = {
 }
 
 type StartupCapture = {
-  request: CaptureSelection
+  request: LiveCaptureSelection
   capture: Promise<LiveCapture>
 }
 
 let pending: StartupCapture | null = null
+let pendingStill: ArrayBuffer | null = null
 let error: Error | null = null
 let disconnect: (() => void) | undefined
 let removePreview: (() => void) | undefined
@@ -118,6 +119,12 @@ export function startStartupCapture() {
   const desktop = window.desktop
   if (!desktop || disconnect) return
   const unlistenCapture = desktop.onCapture((request) => {
+    if ('still' in request) {
+      cancelPendingCapture()
+      pendingStill = request.still
+      return
+    }
+    pendingStill = null
     const previous = pending
     const reuse = request.reuseStream && previous?.request.sourceId === request.sourceId
     if (reuse) clearStartupPreview()
@@ -154,8 +161,9 @@ export function startStartupCapture() {
 
 export function takeStartupCapture() {
   disconnect?.()
-  const result = { pending, error }
+  const result = { pending, still: pendingStill, error }
   pending = null
+  pendingStill = null
   error = null
   return result
 }
@@ -163,4 +171,5 @@ export function takeStartupCapture() {
 export function stopStartupCapture() {
   disconnect?.()
   cancelPendingCapture()
+  pendingStill = null
 }

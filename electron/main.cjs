@@ -28,6 +28,7 @@ let main,
   overlay,
   overlayReady,
   cropDisplayId,
+  frozenCropImage,
   monitorSources,
   selectedId,
   prefs = {}
@@ -114,6 +115,7 @@ function prepareCropWindow() {
     overlay = undefined
     overlayReady = undefined
     cropDisplayId = undefined
+    frozenCropImage = undefined
   })
   overlayReady = win.loadFile(path.join(__dirname, 'crop.html')).catch((error) => {
     if (!win.isDestroyed()) win.destroy()
@@ -141,7 +143,19 @@ async function findMonitorSource(matches) {
   } while (request !== monitorSources)
   return sources.find(matches)
 }
-async function cropScreen(usePointer = false) {
+async function captureMonitorImage(display) {
+  const list = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: {
+      width: Math.round(display.size.width * display.scaleFactor),
+      height: Math.round(display.size.height * display.scaleFactor),
+    },
+  })
+  const picture = list.find((item) => item.display_id === String(display.id))?.thumbnail
+  if (!picture || picture.isEmpty()) throw Error('Could not take a screenshot of this monitor.')
+  return picture
+}
+async function cropScreen(usePointer = false, freeze = false) {
   if (cropDisplayId !== undefined) return
   const display = usePointer
     ? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
@@ -149,22 +163,39 @@ async function cropScreen(usePointer = false) {
       screen.getPrimaryDisplay()
   cropDisplayId = display.id
   try {
-    // Look up capture IDs while the picker loads.
-    getMonitorSources()
-    await prepareCropWindow()
+    // Frozen snips use the screenshot taken before the picker covers the monitor.
+    if (!freeze) getMonitorSources()
+    const [, picture] = await Promise.all([
+      prepareCropWindow(),
+      freeze ? captureMonitorImage(display) : null,
+    ])
     if (!overlay || cropDisplayId !== display.id) return
     const bounds = overlay.getBounds()
     if (Object.keys(bounds).some((key) => bounds[key] !== display.bounds[key]))
       overlay.setBounds(display.bounds)
+    frozenCropImage = picture
+    overlay.webContents.send('crop-picture', picture?.toDataURL() ?? null)
     overlay.show()
   } catch (error) {
     cropDisplayId = undefined
+    frozenCropImage = undefined
     throw error
   }
 }
 function dismissCrop() {
+  if (frozenCropImage) overlay.webContents.send('crop-picture', null)
   cropDisplayId = undefined
+  frozenCropImage = undefined
   overlay.hide()
+}
+function cropFrozenImage(picture, rect) {
+  const { width, height } = picture.getSize()
+  const x = Math.min(width - 1, Math.round(rect.x * width))
+  const y = Math.min(height - 1, Math.round(rect.y * height))
+  const right = Math.min(width, Math.max(x + 1, Math.round((rect.x + rect.w) * width)))
+  const bottom = Math.min(height, Math.max(y + 1, Math.round((rect.y + rect.h) * height)))
+  const png = picture.crop({ x, y, width: right - x, height: bottom - y }).toPNG()
+  return png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength)
 }
 function focusEditor() {
   if (main.isMinimized()) main.restore()
@@ -491,6 +522,7 @@ app.whenReady().then(async () => {
   main.on('enter-full-screen', () => fullScreenChanged(true))
   main.on('leave-full-screen', () => fullScreenChanged(false))
   handle('crop-screen', cropScreen)
+  handle('snip-screen', () => cropScreen(false, true))
   let validatingPreparation = false
   const fitsPreparationBudget = (bytes) => bytes + cachedClipboardBytes <= pngReuseBudget
   handle('prepare-copy-image', async (data) => {
@@ -635,10 +667,15 @@ app.whenReady().then(async () => {
     )
       return
     const displayId = cropDisplayId
+    const picture = frozenCropImage
     const generation = ++captureGeneration
     dismissCrop()
     if (editorCaptureReady) focusEditor()
     try {
+      if (picture) {
+        publishCrop(generation, 'capture', { still: cropFrozenImage(picture, rect) })
+        return
+      }
       const source = await findMonitorSource((item) => item.display_id === String(displayId))
       if (!source) throw Error('Could not capture this monitor.')
       if (main.isDestroyed()) return
@@ -649,8 +686,8 @@ app.whenReady().then(async () => {
       publishCrop(generation, 'command', { error: error.message })
     }
   })
-  const openRegionPicker = (usePointer) =>
-    cropScreen(usePointer).catch((error) => {
+  const openRegionPicker = (usePointer, freeze = false) =>
+    cropScreen(usePointer, freeze).catch((error) => {
       if (!main.isDestroyed()) main.webContents.send('command', { error: error.message })
     })
   Menu.setApplicationMenu(
@@ -663,6 +700,7 @@ app.whenReady().then(async () => {
             accelerator: 'CommandOrControl+Alt+S',
             click: () => openRegionPicker(false),
           },
+          { label: 'Snip frozen region', click: () => openRegionPicker(false, true) },
           {
             label: 'Paste screenshot',
             accelerator: 'CommandOrControl+Shift+V',
@@ -706,6 +744,11 @@ app.whenReady().then(async () => {
   void prepareCropWindow().catch(() => {})
   const registered =
     !testing && globalShortcut.register('CommandOrControl+Alt+S', () => openRegionPicker(true))
+  if (!testing) {
+    const freezeRegion = () => openRegionPicker(true, true)
+    globalShortcut.register('CommandOrControl+Alt+Shift+S', freezeRegion)
+    if (process.platform === 'win32') globalShortcut.register('Super+Shift+S', freezeRegion)
+  }
   await loadingMain
   if (!testing) {
     const display =

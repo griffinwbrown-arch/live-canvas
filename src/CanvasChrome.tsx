@@ -20,6 +20,7 @@ type Props = {
   cropped: boolean
   chooseSource(): void
   captureRegion(): void
+  snipRegion(): void
   paste(): void
   blank(): void
   crop(): void
@@ -332,6 +333,13 @@ export function CanvasChrome(p: Props) {
                   <Icon name="crop" />
                   <span>Capture region</span>
                   <kbd>Ctrl Alt S</kbd>
+                </button>
+              )}
+              {window.desktop && (
+                <button onClick={() => run(p.snipRegion)}>
+                  <Icon name="crop" />
+                  <span>Snip frozen region</span>
+                  <kbd>Ctrl Alt Shift S</kbd>
                 </button>
               )}
               {window.desktop && (

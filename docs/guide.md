@@ -16,6 +16,12 @@ Open Live Canvas on the screen where you want the live view, using the display s
 
 You can also use **Capture region** from the Source menu, or choose an entire monitor or application window. The global shortcut targets the monitor under your pointer. The menu capture action uses the selected monitor or the primary monitor. The region picker sits over the live desktop. Capture starts when you finish dragging.
 
+## Snip a frozen region
+
+With Live Canvas running, press **Ctrl+Alt+Shift+S** to freeze the screen under your pointer. Drag over the area to open it in the editor as a still image you can annotate, copy, or save. **Source → Snip frozen region** opens the same picker. Press Escape to cancel.
+
+Live Canvas also tries to register **Win+Shift+S** on Windows. If Windows keeps that shortcut for Snipping Tool, you can use PowerToys Keyboard Manager to remap it globally to **Ctrl+Alt+Shift+S**. [Microsoft's Keyboard Manager guide](https://learn.microsoft.com/en-us/windows/powertoys/keyboard-manager)
+
 ## Select and screen control are separate
 
 **Select** always edits your ink. The **monitor button beside Live** explicitly enables source control. Choosing another drawing tool or Select stops source control. Escape exits screen control when its input layer has focus. A completed source click focuses the real source window so keyboard input can go there.

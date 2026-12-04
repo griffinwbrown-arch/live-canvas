@@ -95,6 +95,10 @@ const loadImage = (src: string) =>
     i.onerror = reject
     i.src = src
   })
+async function readStillImage(data: ArrayBuffer) {
+  const url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
+  return loadImage(url).finally(() => URL.revokeObjectURL(url))
+}
 function App() {
   const editor = useRef<Editor | null>(null)
   const stage = useRef<HTMLDivElement>(null)
@@ -277,6 +281,32 @@ function App() {
     closeSourcePicker()
     setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
   }
+  function showStill(image: HTMLImageElement, mode: 'image' | 'frozen') {
+    clearStartupPreview()
+    stopStream()
+    setVideo(null)
+    setStill(image)
+    setSize({ w: image.naturalWidth, h: image.naturalHeight })
+    setCrop({ ...FULL })
+    setMode(mode)
+  }
+  async function receiveFrozenRegion(data: ArrayBuffer) {
+    const attempt = ++sourceAttempt.current
+    setBusy(true)
+    try {
+      const image = await readStillImage(data)
+      if (attempt !== sourceAttempt.current) return
+      showStill(image, 'frozen')
+      setFit(true)
+      closeSourcePicker()
+      setLabel('Frozen region')
+      setStatus('Region frozen. Draw on it, then copy or save.')
+    } catch (error) {
+      if (attempt === sourceAttempt.current) fail(error)
+    } finally {
+      if (attempt === sourceAttempt.current) setBusy(false)
+    }
+  }
   const startCapture = async (
     selection?: { id: string; crop?: CaptureRect; reuseStream?: boolean; offer?: number },
     startupCapture?: Promise<LiveCapture>,
@@ -425,16 +455,9 @@ function App() {
         setStatus('No image on the clipboard. Capture with Win + Shift + S, then paste here.')
         return
       }
-      const url = URL.createObjectURL(new Blob([data], { type: 'image/png' }))
-      const image = await loadImage(url).finally(() => URL.revokeObjectURL(url))
+      const image = await readStillImage(data)
       sourceAttempt.current++
-      clearStartupPreview()
-      stopStream()
-      setVideo(null)
-      setStill(image)
-      setSize({ w: image.naturalWidth, h: image.naturalHeight })
-      setCrop({ ...FULL })
-      setMode('image')
+      showStill(image, 'image')
       setLabel('Pasted screenshot')
       setStatus('Screenshot ready. Draw, then copy or save the result.')
     } catch (error) {
@@ -752,7 +775,8 @@ function App() {
   useEffect(() => {
     window.desktop?.displays().then(setDisplays).catch(fail)
     const off = window.desktop?.onCapture((data) => {
-      void startCapture({ id: data.sourceId, crop: data.crop, reuseStream: data.reuseStream })
+      if ('still' in data) void receiveFrozenRegion(data.still)
+      else void startCapture({ id: data.sourceId, crop: data.crop, reuseStream: data.reuseStream })
     })
     const command = window.desktop?.onCommand((value) => {
       if (value === 'paste') void pasteScreenshot()
@@ -763,6 +787,7 @@ function App() {
       const { request, capture } = startup.pending
       void startCapture({ id: request.sourceId, crop: request.crop }, capture)
     }
+    if (startup.still) void receiveFrozenRegion(startup.still)
     if (startup.error) fail(startup.error)
     return () => {
       off?.()
@@ -853,6 +878,7 @@ function App() {
               cropped={crop.w !== 1 || crop.h !== 1}
               chooseSource={() => void chooseSource()}
               captureRegion={() => void window.desktop?.cropScreen().catch(fail)}
+              snipRegion={() => void window.desktop?.snipScreen().catch(fail)}
               paste={() => void pasteScreenshot()}
               blank={whiteboard}
               crop={() => setSelecting('crop')}

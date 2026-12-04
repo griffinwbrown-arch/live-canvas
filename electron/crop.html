@@ -25,6 +25,13 @@
         display: none;
         pointer-events: none;
       }
+      #picture {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        pointer-events: none;
+      }
       p {
         position: fixed;
         top: 18px;
@@ -40,8 +47,9 @@
     </style>
   </head>
   <body>
+    <img id="picture" alt="" hidden />
     <div id="rect"></div>
-    <p>Drag to send a live crop to Live Canvas · Esc to cancel</p>
+    <p id="hint">Drag to send a live crop to Live Canvas · Esc to cancel</p>
     <script>
       let start
       const rect = document.getElementById('rect')
@@ -51,6 +59,16 @@
         start = null
         rect.style.display = 'none'
       }
+      window.crop.onPicture((url) => {
+        resetSelection()
+        const picture = document.getElementById('picture')
+        if (url) picture.src = url
+        else picture.removeAttribute('src')
+        picture.hidden = !url
+        document.getElementById('hint').textContent = url
+          ? 'Drag to freeze a region in Live Canvas · Esc to cancel'
+          : 'Drag to send a live crop to Live Canvas · Esc to cancel'
+      })
       document.onpointerdown = (e) => {
         if (e.button !== 0 || start) return
         start = { x: e.clientX, y: e.clientY, pointerId: e.pointerId }

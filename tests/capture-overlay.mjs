@@ -34,7 +34,7 @@ try {
   const page = await findEditorWindow(app)
   page.setDefaultTimeout(20000)
   await page.waitForSelector('.tl-canvas')
-  await app.evaluate(({ BrowserWindow, desktopCapturer }) => {
+  await app.evaluate(({ BrowserWindow, desktopCapturer, nativeImage, screen }) => {
     BrowserWindow.getAllWindows()
       .find((win) => win.getTitle() === 'Live Canvas')
       .showInactive()
@@ -42,6 +42,24 @@ try {
     globalThis.captureLookups = []
     desktopCapturer.getSources = (options) => {
       globalThis.captureLookups.push(options)
+      if (options.thumbnailSize.width) {
+        const width = 800
+        const height = 600
+        const pixels = Buffer.alloc(width * height * 4)
+        for (let i = 0; i < pixels.length; i += 4) {
+          const left = (i / 4) % width < width / 2
+          pixels[i] = 64
+          pixels[i + 1] = left ? 40 : 200
+          pixels[i + 2] = 16
+          pixels[i + 3] = 255
+        }
+        return Promise.resolve([
+          {
+            display_id: String(screen.getPrimaryDisplay().id),
+            thumbnail: nativeImage.createFromBitmap(pixels, { width, height }),
+          },
+        ])
+      }
       return original(options)
     }
   })
@@ -68,7 +86,7 @@ try {
   const crop = app.windows().find((win) => win.url().endsWith('/crop.html'))
   assert.ok(crop)
   await crop.getByText('Drag to send a live crop').waitFor()
-  assert.equal(await crop.locator('img').count(), 0)
+  assert.equal(await crop.locator('#picture').isVisible(), false)
   const size = await crop.evaluate(() => ({ w: innerWidth, h: innerHeight }))
   await crop.mouse.move(size.w * 0.2, size.h * 0.2)
   await crop.mouse.down()
@@ -119,6 +137,39 @@ try {
   await crop.mouse.up()
   await page.waitForFunction(() => window.displayRequests === 2)
   await page.waitForFunction((video) => !video.isConnected, firstVideo)
+  await page.waitForSelector('.mode-button.live')
+  await page.getByRole('button', { name: 'Source options' }).click()
+  await page.getByRole('button', { name: /^Snip frozen region/ }).click()
+  await waitForPicker(true)
+  await crop.getByText('Drag to freeze a region').waitFor()
+  await crop.waitForFunction(() => document.querySelector('#picture').naturalWidth === 800)
+  await crop.mouse.move(size.w * 0.2, size.h * 0.2)
+  await crop.mouse.down()
+  await crop.mouse.move(size.w * 0.45, size.h * 0.45)
+  await crop.mouse.up()
+  await page.waitForSelector('.mode-button.frozen')
+  await crop.waitForFunction(() => !document.querySelector('#picture').hasAttribute('src'))
+  const still = await page.locator('.picture img').evaluate((image) => {
+    const check = document.createElement('canvas')
+    check.width = check.height = 1
+    const ctx = check.getContext('2d')
+    ctx.drawImage(image, Math.floor(image.naturalWidth / 2), 0, 1, 1, 0, 0, 1, 1)
+    return {
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      pixel: [...ctx.getImageData(0, 0, 1, 1).data],
+    }
+  })
+  assert.ok(Math.abs(still.width - 200) <= 1 && Math.abs(still.height - 150) <= 1)
+  assert.deepEqual(still.pixel, [16, 40, 64, 255])
+  assert.equal(await page.evaluate(() => window.displayRequests), 2)
+  assert.equal(
+    await app.evaluate(
+      () => globalThis.captureLookups.filter((options) => options.thumbnailSize.width).length,
+    ),
+    1,
+    'The picker and the frozen crop must share the same screenshot',
+  )
   console.log(
     JSON.stringify({
       passed: true,
@@ -129,6 +180,7 @@ try {
       reusedMonitorLookup: true,
       invalidatedMonitorLookup: true,
       reusedLiveStream: true,
+      frozenRegionUsesOneScreenshot: true,
     }),
   )
 } catch (error) {
