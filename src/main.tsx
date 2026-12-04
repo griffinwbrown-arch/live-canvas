@@ -210,20 +210,24 @@ function App() {
     closeSourcePicker()
     setStatus('Live picture. Ink stays fixed when the source moves. Freeze to mark up a frame.')
   }
-  const startCapture = async (
-    id?: string,
-    nextCrop: CaptureRect = { ...FULL },
-    region?: { reuseStream: boolean },
-  ) => {
+  const startCapture = async (selection?: {
+    id: string
+    crop?: CaptureRect
+    reuseStream?: boolean
+    offer?: number
+  }) => {
+    const id = selection?.id
+    const nextCrop = selection?.crop ?? { ...FULL }
     const attempt = ++sourceAttempt.current
     setBusy(true)
     let next: MediaStream | null = null
     try {
-      if (id && window.desktop && !region) await window.desktop.selectSource(id)
+      if (id && window.desktop && !selection?.crop)
+        await window.desktop.selectSource(id, selection?.offer)
       if (attempt !== sourceAttempt.current) return
       const capture = activeCapture.current
       if (
-        region?.reuseStream &&
+        selection?.reuseStream &&
         capture &&
         capture.sourceId === id &&
         capture.stream.active &&
@@ -261,7 +265,10 @@ function App() {
       showCapture(video, nextCrop)
     } catch (error) {
       next?.getTracks().forEach((t) => t.stop())
-      if (attempt === sourceAttempt.current) fail(error)
+      if (attempt === sourceAttempt.current) {
+        if (selection?.offer !== undefined) closeSourcePicker()
+        fail(error)
+      }
     } finally {
       if (attempt === sourceAttempt.current) setBusy(false)
     }
@@ -477,7 +484,7 @@ function App() {
   useEffect(() => {
     window.desktop?.displays().then(setDisplays).catch(fail)
     const off = window.desktop?.onCapture((data) => {
-      void startCapture(data.sourceId, data.crop, data)
+      void startCapture({ id: data.sourceId, crop: data.crop, reuseStream: data.reuseStream })
     })
     const command = window.desktop?.onCommand((value) => {
       if (value === 'paste') void pasteScreenshot()
@@ -733,7 +740,7 @@ function App() {
                 <button
                   key={source.id}
                   disabled={busy}
-                  onClick={() => startCapture(source.id)}
+                  onClick={() => startCapture(source)}
                   title={source.name}
                 >
                   <span className="source-preview">

@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 namespace LiveCanvas {
   public static class InputBridge {
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; public Point(int x, int y) { X=x; Y=y; } }
@@ -22,13 +23,17 @@ namespace LiveCanvas {
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out Rect rect, int size);
+    [DllImport("dwmapi.dll", EntryPoint="DwmGetWindowAttribute")] static extern int GetWindowCloakState(IntPtr hwnd, int attribute, out int result, int size);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr process);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
@@ -73,6 +78,26 @@ namespace LiveCanvas {
       held=IntPtr.Zero; heldButtons=0; movingRoot=IntPtr.Zero; movingHit=0;
       if(hovered!=IntPtr.Zero) PostMessage(hovered,0x2A3,IntPtr.Zero,IntPtr.Zero);
       hovered=IntPtr.Zero;
+    }
+    static string DescribeWindows(string[] fields) {
+      StringBuilder records = new StringBuilder(), title = new StringBuilder(1024);
+      for (int i = 2; i < fields.Length; i++) {
+        long id;
+        if (!long.TryParse(fields[i], out id) || id <= 0) continue;
+        IntPtr hwnd = new IntPtr(id);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || GetAncestor(hwnd, 2) != hwnd) continue;
+        int cloaked;
+        if (GetWindowCloakState(hwnd, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0) continue;
+        uint processId;
+        uint threadId = GetWindowThreadProcessId(hwnd, out processId);
+        if (threadId == 0 || processId == 0) continue;
+        title.Clear();
+        int length = GetWindowText(hwnd, title, title.Capacity);
+        if (length == 0 || length >= title.Capacity - 1) continue;
+        records.Append(id).Append('|').Append(processId).Append(':').Append(threadId).Append('|')
+          .Append(Convert.ToBase64String(Encoding.UTF8.GetBytes(title.ToString()))).Append(';');
+      }
+      return records.ToString();
     }
     static void Process(string[] a) {
       string action=a[1];
@@ -145,7 +170,19 @@ namespace LiveCanvas {
       Message message; PeekMessage(out message,IntPtr.Zero,0,0,0);
       Console.WriteLine("READY"); Console.Out.Flush();
       string line;
-      try { while((line=Console.ReadLine())!=null) { string[] a=line.Split('\t'); if(a.Length<2)continue; try { Process(a); Console.WriteLine(a[0]+"\tOK"); } catch(Exception e) { Console.WriteLine(a[0]+"\tERR\t"+e.Message.Replace('\t',' ').Replace('\n',' ')); } Console.Out.Flush(); } }
+      try {
+        while ((line = Console.ReadLine()) != null) {
+          string[] fields = line.Split('\t');
+          if (fields.Length < 2) continue;
+          try {
+            if (fields[1] == "describe-windows") Console.WriteLine(fields[0] + "\tOK\t" + DescribeWindows(fields));
+            else { Process(fields); Console.WriteLine(fields[0] + "\tOK"); }
+          } catch (Exception error) {
+            Console.WriteLine(fields[0] + "\tERR\t" + error.Message.Replace('\t', ' ').Replace('\n', ' '));
+          }
+          Console.Out.Flush();
+        }
+      }
       finally { Release(); }
     }
   }

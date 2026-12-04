@@ -32,6 +32,9 @@ let main,
   prefs = {}
 let editorCaptureReady = false,
   pendingCrop = null
+let sourceListGeneration = 0,
+  windowOffer = null
+const windowOfferMs = 10000
 let saveToken = 0,
   saveDialogOpen = false,
   saveDestination = null
@@ -185,6 +188,62 @@ async function selectCaptureSource(source, generation) {
   selectedSource = source
   return true
 }
+function clearWindowOffer() {
+  windowOffer = null
+  return ++sourceListGeneration
+}
+function offerWindows(sources, generation) {
+  const windows = new Map()
+  for (const source of sources) {
+    const handle = /^window:([1-9]\d*):\d+$/.exec(source.id)?.[1]
+    if (handle) windows.set(source.id, { handle, source })
+    if (windows.size === 256) break
+  }
+  if (windows.size) {
+    const handles = [...windows.values()].map(({ handle }) => handle)
+    const offer = {
+      generation,
+      windows,
+      expires: performance.now() + windowOfferMs,
+      identity: null,
+    }
+    windowOffer = offer
+    void input.describeWindows(handles).then(
+      (identity) => {
+        offer.identity = identity
+      },
+      () => {},
+    )
+  }
+}
+async function resolveWindowSelection(id, generation) {
+  let offered
+  if (generation !== undefined) {
+    const snapshot = windowOffer
+    offered = snapshot?.generation === generation ? snapshot.windows.get(id) : null
+    if (!offered) throw Error('Choose a window from the current source list.')
+    clearWindowOffer()
+    const listed = snapshot.identity?.get(offered.handle)
+    if (listed?.title === offered.source.name && performance.now() < snapshot.expires) {
+      const checked = await input.describeWindows([offered.handle]).catch(() => null)
+      if (checked) {
+        const current = checked.get(offered.handle)
+        if (!current) throw Error('The selected window is no longer available.')
+        if (current.owner !== listed.owner || current.title !== listed.title)
+          throw Error('The selected window changed. Open the source list again.')
+        return offered.source
+      }
+    }
+  }
+  const sources = await desktopCapturer.getSources({
+    types: ['window'],
+    thumbnailSize: { width: 0, height: 0 },
+  })
+  const fresh = sources.find((item) => item.id === id)
+  if (fresh && offered && fresh.name !== offered.source.name)
+    throw Error('The selected window changed. Open the source list again.')
+  return fresh
+}
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 function pngFrom(data) {
   if (!(data instanceof ArrayBuffer) || data.byteLength > 75_000_000)
@@ -259,32 +318,33 @@ app.whenReady().then(async () => {
   })
   handle('sources', async (includePreviews) => {
     const previews = includePreviews === true
-    const options = await desktopCapturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: previews ? { width: 320, height: 180 } : { width: 0, height: 0 },
-    })
-    return options
-      .filter((s) => !s.name.includes('Live Canvas') && !s.name.includes('Select capture area'))
-      .map((s) => ({
-        id: s.id,
-        name: s.name,
-        displayId: s.display_id,
-        thumbnail: previews && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : undefined,
-      }))
+    const generation = previews ? null : clearWindowOffer()
+    if (!previews && process.platform === 'win32') void input.start().catch(() => {})
+    const options = (
+      await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: previews ? { width: 320, height: 180 } : { width: 0, height: 0 },
+      })
+    ).filter((s) => !s.name.includes('Live Canvas') && !s.name.includes('Select capture area'))
+    if (generation === sourceListGeneration && process.platform === 'win32')
+      offerWindows(options, generation)
+    const offered = windowOffer?.generation === generation ? windowOffer.windows : null
+    return options.map((s) => ({
+      id: s.id,
+      name: s.name,
+      displayId: s.display_id,
+      thumbnail: previews && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : undefined,
+      offer: offered?.has(s.id) ? generation : undefined,
+    }))
   })
-  handle('select-source', async (id) => {
+  handle('select-source', async (id, offer) => {
     const type = typeof id === 'string' && id.split(':', 1)[0]
     if (type !== 'screen' && type !== 'window') throw Error('Source is no longer available.')
     const generation = ++captureGeneration
     const source =
       type === 'screen'
         ? await findMonitorSource((item) => item.id === id)
-        : (
-            await desktopCapturer.getSources({
-              types: ['window'],
-              thumbnailSize: { width: 0, height: 0 },
-            })
-          ).find((item) => item.id === id)
+        : await resolveWindowSelection(id, offer)
     if (!source) throw Error('Source is no longer available.')
     if (!(await selectCaptureSource(source, generation))) throw Error('Capture selection changed.')
   })
@@ -498,11 +558,15 @@ app.whenReady().then(async () => {
   )
   main.setMenuBarVisibility(false)
   main.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) editorCaptureReady = false
+    if (isMainFrame && !isSameDocument) {
+      editorCaptureReady = false
+      clearWindowOffer()
+    }
   })
   main.webContents.on('render-process-gone', () => {
     editorCaptureReady = false
     pendingCrop = null
+    clearWindowOffer()
     captureGeneration++
     saveToken++
     saveDestination = null

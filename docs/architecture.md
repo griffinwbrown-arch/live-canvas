@@ -33,7 +33,9 @@ The region picker is a preloaded transparent window placed over the target monit
 
 Selecting a new region on the monitor already playing in the editor reuses the live stream when the verified monitor source is still current. Selecting a different monitor or reselecting after a display change requests a new stream.
 
-`electron/input.cjs` starts the precompiled Windows input helper when the user enables source control. Development and packaging build the helper from `InputBridge.cs` before launch. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
+The screen and window chooser shows names before thumbnails. On Windows, the helper records the titles and owning process and thread of offered windows while the list opens. Selecting a recent entry verifies the same information for that window before using its capture source. Changed or closed windows require a fresh choice. When the helper cannot establish an identity or the entry is older than ten seconds, the main process looks up the source again through Electron.
+
+`electron/input.cjs` starts the precompiled Windows helper when the user opens the chooser or enables source control. Development and packaging build the helper from `InputBridge.cs` before launch. Pointer and keyboard forwarding requires explicit source control. Crop/zoom mapping is resolved before forwarding. Queued events are discarded when their control session ends. The helper releases held mouse buttons when control stops or stdin closes.
 
 Native Windows message forwarding is not a general remote-control solution. Scrolling and application compatibility remain limitations. No global input hooks, mouse-pointer warping, or security-prompt control are implemented.
 

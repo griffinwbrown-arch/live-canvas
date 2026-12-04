@@ -46,6 +46,8 @@ Run `node scripts/benchmark-desktop.mjs` to compare region picker visibility, sc
 
 Run `node scripts/benchmark-capture.mjs` on Windows to compare native region capture latency, with the same optional checkout path. It places a generated fixture over the primary display and alternates two regions. It measures picker visibility and how long it takes the editor to apply the view after each selection. It reports the first run and the median of the next five, including monitor lookup and the time to start any new video stream. The script does not save capture frames.
 
+Run `node scripts/benchmark-window-capture.mjs` on Windows to compare native window switching, with the same optional checkout path. It alternates two generated windows, checks the captured color, and measures time from clicking a source to requesting the stream and getting its first playable frame. It also checks how the chooser handles a replaced list and windows that were renamed or closed. It saves no capture frames.
+
 Run `node scripts/benchmark-ink.mjs` to time small PNG snips from a synthetic board with 3,600 offscreen strokes and seven nearby annotations. The optional checkout path works here too. The runner separates SVG time from the complete save time and times a snip from an empty part of the board. On a checkout with ink filtering, it compares PNGs with and without filtering for mixed annotations and for a labeled frame. The PNGs go into `test-results`.
 
 Run `node scripts/benchmark-pointer.mjs` to time first-time and repeat pointer-control activation in five Electron launches. It selects a synthetic window and measures the renderer-to-helper request. The script accepts the optional checkout path and sends no mouse or keyboard events.

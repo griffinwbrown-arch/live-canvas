@@ -7,6 +7,7 @@ class InputBridge {
     this.pending = new Map()
     this.sequence = 0
     this.ready = null
+    this.started = false
   }
   start() {
     if (this.ready) return this.ready
@@ -37,6 +38,7 @@ class InputBridge {
           output = output.slice(end + 1)
           if (line === 'READY') {
             clearTimeout(timeout)
+            if (this.child === child) this.started = true
             resolve(child)
             continue
           }
@@ -46,7 +48,7 @@ class InputBridge {
             this.pending.delete(id)
             clearTimeout(pending.timeout)
             status === 'OK'
-              ? pending.resolve()
+              ? pending.resolve(message)
               : pending.reject(Error(message || 'Pointer input failed.'))
           }
         }
@@ -57,6 +59,7 @@ class InputBridge {
         reject(error)
         this.ready = null
         this.child = null
+        this.started = false
         for (const p of this.pending.values()) {
           clearTimeout(p.timeout)
           p.reject(error)
@@ -92,8 +95,18 @@ class InputBridge {
       child.stdin.write([id, ...fields].join('\t') + '\n')
     })
   }
+  async describeWindows(handles) {
+    const data = await this.send(['describe-windows', ...handles])
+    const windows = new Map()
+    for (const record of (data ?? '').split(';')) {
+      if (!record) continue
+      const [id, owner, title] = record.split('|')
+      windows.set(id, { owner, title: Buffer.from(title, 'base64').toString('utf8') })
+    }
+    return windows
+  }
   release() {
-    return this.child ? this.send(['release']) : Promise.resolve()
+    return this.started ? this.send(['release']) : Promise.resolve()
   }
   close() {
     if (this.child) this.child.stdin.end()
